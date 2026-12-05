@@ -19,7 +19,7 @@
     "validate_session_before_run": true
   },
   "gemini": {
-    "api_key_secret_name": "GEMINI_API_KEY",
+    "session_secret_name": "GEMINI_SESSION_COOKIE",
     "model": "",
     "language": "tr",
     "temperature": 0.7,
