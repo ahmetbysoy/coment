@@ -67,7 +67,7 @@ Kabul: temiz ortam kurulumu, JSON doğrulama testleri, secret sızıntısı olma
 - [ ] Loglarda env, cookie, request headers ve token basılmadığını test et.
 
 Gerekli GitHub Secrets:
-- `GEMINI_API_KEY`
+- `GEMINI_SESSION_COOKIE`
 - `INSTAGRAM_SESSION_COOKIE`
 
 Bu isimleri örnek dokümantasyonda kullan. Secret değerlerini kullanıcıdan sohbet içinde isteme.
@@ -102,8 +102,8 @@ Kabul: aynı gönderi birden fazla kez yeni gönderi olarak işlenmez; yeniden �
 
 ## 8. Aşama 4 — Gemini
 
-- [ ] `core/gemini_client.py` oluştur.
-- [ ] `GEMINI_API_KEY` değerini ortamdan al.
+- [ ] `core/gemini_session.py` oluştur.
+- [ ] `GEMINI_SESSION_COOKIE` değerini ortamdan al.
 - [ ] Modeli JSON'dan yapılandır.
 - [ ] Görsel ve metin girdisi desteğini güncel Gemini dokümantasyonuyla doğrula.
 - [ ] Gönderi açıklaması ve medya bağlamını analiz için hazırla.
