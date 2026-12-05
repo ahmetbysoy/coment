@@ -34,8 +34,10 @@ Repository → Settings → Secrets and variables → Actions bölümünde:
 
 | Secret | Açıklama |
 |---|---|
-| `GEMINI_API_KEY` | Gemini API anahtarı |
-| `INSTAGRAM_SESSION_COOKIE` | Kullanıcının kendi/yetkili hesabından aldığı Instagram oturum çerezi |
+| `INSTAGRAM_SESSION_COOKIE` | Instagram oturum çerezi |
+| `GEMINI_SESSION_COOKIE` | Gemini web oturum çerezi |
+
+Proje API anahtarı veya API token'ı kullanmayacak; iki servis için de kullanıcı tarafından GitHub Secrets'a eklenen oturum çerezleri hedeflenmektedir. Web oturum çerezleri hassas kimlik bilgileridir. Bunların web arayüzü üzerinden otomatik kullanımının teknik olarak mümkün ve hizmet şartlarına uygun olduğu varsayılmaz; entegrasyon geliştirilmeden önce doğrulanmalıdır. Çerezler birbirinden ayrı tutulur ve asla diğer servise gönderilmez.
 
 Çerez değerini kaynak koda, JSON ayarlarına, commit'e, issue'ya veya loglara yazmayın. Değeri Gemini'ye göndermeyin. Workflow loglarında HTTP başlıkları, cookie değerleri veya tam istek nesneleri yazdırılmamalıdır. Çerez sızarsa GitHub Secret'ı güncelleyin ve Instagram oturumunu güvenlik ayarlarından sonlandırıp yenileyin.
 
@@ -54,7 +56,7 @@ coment/
 ├── core/
 │   ├── instagram_session.py
 │   ├── instagram_monitor.py
-│   ├── gemini_client.py
+│   ├── gemini_session.py
 │   ├── content_analyzer.py
 │   ├── comment_generator.py
 │   ├── comment_validator.py
@@ -102,7 +104,7 @@ Gerçek Secret değerlerini yerel dosyalara veya repoya eklemeyin. GitHub Action
 
 - Önce mevcut dosyaları oku, sonra değiştir.
 - Gerçek hesapla doğrulanmamış entegrasyonu çalışıyor olarak sunma.
-- Çerez, API anahtarı veya kişisel veriyi loglama.
+- Çerez, oturum çerezi veya kişisel veriyi loglama.
 - Hata ve oturum süresi dolma durumunda körlemesine tekrar deneme yapma.
 - Aynı gönderiyi/yorumu iki kez işleme.
 - Her aşamada testleri çalıştır ve gerçek sonuçları raporla.
