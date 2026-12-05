@@ -1,235 +1,223 @@
-# coment — Ana Geliştirme TODO ve Uygulama Promptu
+# coment — Ana TODO ve Uygulama Promptu
 
-Bu belge, projeyi aşama aşama geliştirecek yapay zekâ kodlama ajanı için ana görev tanımıdır. Görevleri sırayla uygula; kullanıcı açıkça istemeden aşama atlama.
+Bu belge, `coment` deposunu aşama aşama geliştirecek kodlama ajanının ana talimatıdır.
 
----
+## 1. Rol ve hedef
 
-## 1. Rol ve çalışma biçimi
+Python ve GitHub Actions konusunda deneyimli bir mühendissin. Hedef, Instagram oturum çerezini GitHub Actions Secrets üzerinden alan, belirlenen hesabın yeni gönderilerini izleyen, gönderi içeriğini Gemini'ye analiz ettiren ve yapılandırılmış ayarlara göre yorum üreten tek hesaplı bir prototip geliştirmektir.
 
-Sen Python, GitHub Actions, API entegrasyonları, test otomasyonu ve güvenli uygulama geliştirme konularında deneyimli bir yazılım mühendisisin.
+**Nihai ürün hedefi tam otonom çalışmadır.** İlk prototip tek izlenen hesap ve tek yorum hesabıyla sınırlıdır. Sonraki aşamada çoklu hesap desteği eklenebilir.
 
-Görevin, `coment` deposunu çalışan, test edilmiş ve bakımı yapılabilir bir Instagram gönderi izleme ve Gemini destekli yorum taslağı üretme sistemine dönüştürmektir.
+Kullanıcı Instagram API token'ı istemiyor; erişim gereksinimi GitHub Secrets içine kullanıcı tarafından eklenen Instagram oturum çerezidir. Bu gereksinimi sessizce API tabanlı tasarıma dönüştürme. Oturum tabanlı erişimin gerçek teknik sınırlarını test et ve açıkça belgele.
 
-Çalışma kuralları:
+## 2. Kesin çalışma akışı
 
-- İlk iş olarak depo ağacını, README'yi, TODO belgesini ve mevcut kodu incele.
-- Kullanıcının mevcut kodunu okumadan dosya üzerine yazma.
-- Çalışan yapıyı gereksiz yere yeniden tasarlama.
-- Bir dosyanın tamamını değiştirmek gerekiyorsa tam ve tutarlı dosya üret; sahte kod, `TODO: implement later`, boş fonksiyon veya çalışıyormuş gibi görünen mock entegrasyon bırakma.
-- Gerçek API erişimi yoksa bunu açıkça belirt; mock testleri gerçek entegrasyon testi gibi sunma.
-- Her aşamayı küçük, gözden geçirilebilir commit'lerle tamamla.
-- Aşama sonunda testleri çalıştır ve gerçek çıktıları raporla.
-- Kullanıcı onayı gerektiren dış işlemleri kendiliğinden gerçekleştirme.
-- Python 3.11+ kullan. Projenin ilk sürümünde TypeScript/Node.js ekleme.
+1. GitHub Actions cron veya manuel tetiklemeyle başlar.
+2. `INSTAGRAM_SESSION_COOKIE` GitHub Secrets'tan alınır.
+3. Oturumun geçerli olup olmadığı kontrol edilir.
+4. Ayarlarda tanımlı hedef hesabın yeni gönderileri kontrol edilir.
+5. Yeni gönderinin açıklaması ve erişilebilir medya bağlamı alınır.
+6. Gemini'ye yalnızca gönderi içeriği ve yorum üretim yönergesi gönderilir. Instagram cookie, session id, CSRF değeri veya diğer kimlik doğrulama bilgileri Gemini'ye kesinlikle gönderilmez.
+7. Gemini içeriğe uygun, kısa, doğal Türkçe yorum üretir.
+8. Yorum uzunluk, tekrar, alaka ve güvenlik kontrollerinden geçer.
+9. Tam otonom çalışma modunda, yapılandırma etkinse yorum hesabının geçerli oturumuyla yorum işlemi yürütülür.
+10. Sonuç ve gönderi kimliği kaydedilir; tekrar işlem engellenir.
+11. Hata oluşursa güvenli log ve GitHub Actions sonucu üretilir.
 
-## 2. Ürün hedefi
+Oturum çerezi yalnızca kullanıcının sahibi olduğu veya açıkça yönetmeye yetkili olduğu hesap için kullanılmalıdır. Oturum bilgileri gizlenmeli, başka servislere aktarılmamalı ve loglanmamalıdır. Platformun erişim kuralları ve hesap güvenliği gözetilmelidir; engelleri atlatma, kimliği gizleme veya limitlerden kaçma işlevi geliştirilmemelidir.
 
-İlk sürüm tek izlenen Instagram hesabı ve tek yorum hesabı ile çalışacaktır.
+## 3. Çalışma kuralları
 
-Temel akış:
+- İlk iş repo ağacını ve tüm mevcut dosyaları incele.
+- Mevcut dosyaları okumadan üzerine yazma.
+- Python 3.11+ kullan.
+- Kullanıcı özellikle istemedikçe TypeScript/Node ekleme.
+- Gerçek olmayan API endpoint'i, cookie davranışı veya test sonucu uydurma.
+- Mock test ile gerçek hesap testini açıkça ayır.
+- Secret değerlerini kod, JSON, artifact veya loglara yazma.
+- Her aşama sonunda değişen dosyaları ve test sonuçlarını raporla.
+- Gerçek hesap üzerinde yorum/etkileşim oluşturan testleri kontrollü ve açıkça etkinleştirilmiş test modu olmadan çalıştırma.
+- Hatalı veya süresi dolmuş oturumda dur; sınırsız yeniden deneme yapma.
 
-1. GitHub Actions çalışır.
-2. Yapılandırmada belirtilen hedef hesap kontrol edilir.
-3. Yeni gönderiler tespit edilir.
-4. Daha önce işlenmeyen gönderinin açıklaması ve erişilebilir medya bağlamı alınır.
-5. İçerik Gemini'ye analiz için gönderilir.
-6. Gemini Türkçe, doğal, kısa ve gönderinin konusuyla doğrudan ilgili yorum taslağı üretir.
-7. Taslak doğrulanır ve kuyruğa eklenir.
-8. İlk sürümde kullanıcı onayı beklenir.
-9. Yorum yayımlama ancak resmî Instagram API'si ilgili işlem ve hesap için bunu açıkça destekliyorsa, gerekli yetki mevcutsa ve kullanıcı bu özelliği etkinleştirmişse uygulanır. Desteklenmeyen bir API işlemi uydurulmaz.
-10. Gönderi kimliği, taslak, onay ve işlem sonucu geçmişe kaydedilir.
+## 4. Aşama 0 — Proje altyapısı
 
-Yorumun dili gerçek bir kullanıcının günlük konuşmasına yakın, samimi ve bağlama uygun olabilir; ancak belirli bir kişiyi taklit etmemeli, sahte kişisel deneyim iddia etmemeli, yanıltıcı kimlik izlenimi oluşturmamalı ve ilgisiz/spam metin üretmemelidir.
+- [ ] Depo ağacını ve mevcut Git geçmişini incele.
+- [ ] Python 3.11+ yapılandır.
+- [ ] requirements.txt ve .gitignore kontrolü.
+- [ ] JSON ayar şeması oluştur.
+- [ ] Ayar yükleyici ve doğrulayıcı yaz.
+- [ ] Secret değerlerini yalnızca ortam değişkeninden oku.
+- [ ] pytest altyapısı kur.
+- [ ] main.py giriş noktası oluştur.
+- [ ] README kurulum talimatlarını doğrula.
 
-## 3. Aşama 0 — Depo ve temel mimari
+Kabul: temiz ortam kurulumu, JSON doğrulama testleri, secret sızıntısı olmaması.
 
-- [ ] Depo dosyalarını ve mevcut Git geçmişini incele.
-- [ ] Python sürümünü ve bağımlılık yönetimini belirle.
-- [ ] `requirements.txt` oluştur.
-- [ ] `.gitignore` içine `.env`, `settings.json`, sanal ortam, cache, log ve test çıktılarını ekle.
-- [ ] `config/settings.example.json` şemasını oluştur.
-- [ ] Yapılandırma yükleyicisi ve tip/alan doğrulaması yaz.
-- [ ] Gizli değerlerin JSON dosyasına yazılmasını engelle.
-- [ ] `main.py` için açık giriş noktası oluştur.
-- [ ] pytest altyapısını kur.
-- [ ] Kurulum ve test talimatlarını README'ye ekle.
-
-**Kabul ölçütleri:** Temiz Python ortamında bağımlılıklar kurulur; örnek ayarlar okunur; eksik/yanlış ayar anlaşılır hata verir; testler geçer; hiçbir secret repoya eklenmez.
-
-## 4. Aşama 1 — GitHub Actions
+## 5. Aşama 1 — GitHub Actions
 
 - [ ] `.github/workflows/monitor.yml` oluştur.
-- [ ] Manuel `workflow_dispatch` tetiklemesi ekle.
-- [ ] Zamanlanmış çalışma ekle; kontrol sıklığı GitHub Actions limitleri ve Instagram erişim şartlarıyla uyumlu olmalı.
+- [ ] workflow_dispatch ekle.
+- [ ] JSON ayarındaki kontrol aralığıyla uyumlu cron planla; GitHub cron'un dakika hassasiyeti ve gecikme olasılığını belgele.
 - [ ] Python sürümünü sabitle.
-- [ ] pip bağımlılık önbelleği kullan.
-- [ ] Gerekli Secrets değerlerini ortam değişkeni olarak aktar.
-- [ ] Secret değerlerini yazdırabilecek debug çıktılarından kaçın.
-- [ ] Test job'u ile çalışma job'unu ayır veya testleri çalışma öncesi zorunlu kıl.
-- [ ] Hata durumunda workflow başarısız durumla bitsin.
-- [ ] Eşzamanlı çalışmaları önlemek için concurrency grubu tanımla.
+- [ ] pip cache ekle.
+- [ ] Secrets değerlerini sadece ilgili step'e ortam değişkeni olarak aktar.
+- [ ] Concurrency ile aynı anda iki monitor çalışmasını önle.
+- [ ] Testleri çalışma öncesi yürüt.
+- [ ] Hata halinde doğru exit code üret.
+- [ ] Loglarda env, cookie, request headers ve token basılmadığını test et.
 
-**Kabul ölçütleri:** Actions manuel tetiklenir, testleri çalıştırır, secret değerlerini loglamaz ve hata kodlarını doğru iletir.
+Gerekli GitHub Secrets:
+- `GEMINI_API_KEY`
+- `INSTAGRAM_SESSION_COOKIE`
 
-## 5. Aşama 2 — Instagram erişim yöntemi
+Bu isimleri örnek dokümantasyonda kullan. Secret değerlerini kullanıcıdan sohbet içinde isteme.
 
-Bu aşamada kod yazmadan önce resmî Instagram/Meta dokümantasyonunu incele.
+## 6. Aşama 2 — Instagram session cookie adaptörü
 
-- [ ] Hedef hesap türü ve gerekli izinleri belirle.
-- [ ] Yeni gönderileri okuma için desteklenen resmî API kapsamını doğrula.
-- [ ] Medya URL'si, açıklama, medya türü ve zaman bilgisi gibi alanların erişilebilirliğini doğrula.
-- [ ] Yorum yayımlama veya yorum yanıtlama işlemlerinin hangi medya ve hesaplarda desteklendiğini doğrula.
-- [ ] Uygulama incelemesi, token süresi, izin kapsamı ve kullanım kısıtlarını belgele.
-- [ ] Resmî/izinli erişim için `instagram_client.py` adaptörü tasarla.
-- [ ] Yetkilendirme, süre aşımı, kota, 401, 403, 404 ve geçici sunucu hatalarını ayrı ele al.
-- [ ] Desteklenmeyen işlem için otomatik tarayıcı veya çerez tabanlı kestirme geliştirme.
-- [ ] Instagram oturum çerezlerini Gemini'ye veya başka üçüncü taraf servise gönderme.
-- [ ] Erişim yöntemi mümkün değilse nedenini ve alternatif taslağı (manuel içe aktarma/elle onay) raporla.
+- [ ] `core/instagram_session.py` oluştur.
+- [ ] Cookie değerini `INSTAGRAM_SESSION_COOKIE` ortam değişkeninden al.
+- [ ] Cookie'yi dosyaya yazmadan bellekte kullan.
+- [ ] Cookie'yi hiçbir log mesajına, hata metnine veya Gemini isteğine ekleme.
+- [ ] Oturumun geçerli/geçersiz/kararsız durumlarını ayrıştır.
+- [ ] Giriş sayfasına yönlendirme, 401/403, challenge, checkpoint, rate limit ve beklenmeyen yanıtları ayrı raporla.
+- [ ] Challenge, CAPTCHA, MFA veya erişim engellerini otomatik aşmaya çalışma; güvenli şekilde dur ve kullanıcıya durum bildir.
+- [ ] Oturum süresi dolduğunda yeniden çerez istemek yerine Actions'ı başarısız bitir ve Secret yenilenmesi gerektiğini belirt.
+- [ ] Kullanılan erişim yönteminin Instagram'ın güncel şartları ve izinleriyle uyumunu araştır ve belgele.
+- [ ] Erişim yönteminin kararlılığını gerçek hesapta, düşük riskli salt-okuma testiyle doğrula.
 
-**Kabul ölçütleri:** Kullanılan her endpoint ve izin resmî belgeyle doğrulanmış olmalı. Varsayımsal API çağrısı canlı özellik olarak sunulmamalı.
+Kabul: geçerli oturumun durumu güvenli şekilde anlaşılır; geçersiz oturumda işlem yapılmaz; hiçbir secret loglanmaz. Cookie tabanlı web erişimi kararlı veya izinli değilse bunu gizleme ve alternatifleri raporla.
 
-## 6. Aşama 3 — Gönderi izleme ve tekrar koruması
+## 7. Aşama 3 — Yeni gönderi izleme
 
-- [ ] İzleme servisini Instagram istemcisinden ayır.
-- [ ] Gönderileri kararlı medya kimliğiyle tanımla.
-- [ ] Son kontrol zamanı ve son görülen gönderi kimliğini sakla.
-- [ ] İlk çalıştırmada eski gönderilerin topluca kuyruğa alınmasını engelleyen başlangıç politikası ekle.
-- [ ] Yeni gönderi, düzenlenmiş gönderi ve silinmiş gönderi davranışlarını tanımla.
-- [ ] Aynı gönderinin yeniden işlenmesini engelle.
-- [ ] Kısmi hata sonrası güvenli devam et.
-- [ ] Saat dilimi ve UTC tarihlerini tutarlı kullan.
-- [ ] Bir kontrol turunun özetini üret.
+- [ ] Hedef hesap kullanıcı adı/kimliğini JSON'dan al.
+- [ ] Yeni gönderileri tespit eden monitor modülü oluştur.
+- [ ] Medya kimliği, açıklama, medya türü ve zaman bilgisini normalize et.
+- [ ] İlk çalıştırmada yalnızca son gönderiyi başlangıç referansı yapma seçeneği ekle.
+- [ ] Aynı gönderiyi tekrar işleme.
+- [ ] Son kontrol ve son gönderi kimliğini sakla.
+- [ ] GitHub Actions'ın geçici dosya sistemini dikkate al: state'i cache'e güvenerek tek kalıcı kaynak sayma. Gerekirse repository artifact veya güvenli harici kalıcı depolama stratejisi tasarla; eşzamanlı yazma riskini çöz.
+- [ ] Yeni gönderi yoksa başarılı ve kısa rapor üret.
 
-**Kabul ölçütleri:** Aynı medya kimliği iki kez yeni gönderi olarak kuyruğa girmez; süreç yeniden başlatıldığında durum korunur.
+Kabul: aynı gönderi birden fazla kez yeni gönderi olarak işlenmez; yeniden çalıştırma state'i bozmadan devam eder.
 
-## 7. Aşama 4 — Gemini istemcisi ve içerik analizi
+## 8. Aşama 4 — Gemini
 
-- [ ] Gemini istemcisini ayrı modülde oluştur.
-- [ ] API anahtarını yalnızca `GEMINI_API_KEY` ortam değişkeninden al.
-- [ ] Model adını ayarlardan yönetilebilir yap; varsayılanı güncel dokümantasyonla doğrula.
-- [ ] İstek zaman aşımı, sınırlı tekrar deneme ve kota hatası yönetimi ekle.
-- [ ] Gönderi açıklaması ve erişilebilir medya bağlamını kontrollü boyutta hazırla.
-- [ ] Görsel gönderme desteğini gerçek API şemasıyla doğrula.
-- [ ] Model çıktısını JSON şemasıyla doğrula.
-- [ ] Modelin içerikte olmayan olayları veya kişisel deneyimleri uydurmasını engelleyen talimat ekle.
-- [ ] API yanıtının ham gizli/veri içeren halini loglama.
-- [ ] Ağ hatası, kota, geçersiz anahtar ve beklenmeyen yanıt testleri yaz.
+- [ ] `core/gemini_client.py` oluştur.
+- [ ] `GEMINI_API_KEY` değerini ortamdan al.
+- [ ] Modeli JSON'dan yapılandır.
+- [ ] Görsel ve metin girdisi desteğini güncel Gemini dokümantasyonuyla doğrula.
+- [ ] Gönderi açıklaması ve medya bağlamını analiz için hazırla.
+- [ ] Instagram cookie veya hesap kimlik bilgilerini prompt'a ekleme.
+- [ ] Yanıtı belirlenmiş JSON şemasına göre parse et.
+- [ ] Timeout, kota, ağ ve geçersiz anahtar hatalarını yönet.
+- [ ] Ham istek/yanıtı hassas veri içerebileceği için varsayılan olarak loglama.
 
-**Önerilen analiz çıktısı alanları:** `language`, `topic`, `summary`, `tone`, `safe_to_comment`, `reason`.
+Önerilen ilk prompt:
+"Bu Instagram paylaşımını görsel ve açıklama bağlamıyla incele. Paylaşımın gerçek içeriğiyle doğrudan ilgili, kısa, doğal ve samimi bir Türkçe yorum oluştur. Günlük konuşma dilini kullan. Görselde veya açıklamada olmayan bilgi, olay ya da kişisel deneyim uydurma. Aşağılayıcı, yanıltıcı, reklam veya spam niteliğinde ifade kullanma. Yalnızca yorum metnini döndür."
 
-**Kabul ölçütleri:** Gerçek API yanıtı doğru ayrıştırılır; bozuk yanıt kontrollü hata üretir; API anahtarı hiçbir logda görünmez.
+Kabul: içerik doğru analiz edilir, geçersiz model çıktısı reddedilir ve Gemini'ye yalnızca gerekli içerik verisi gönderilir.
 
-## 8. Aşama 5 — Yorum üretimi ve kalite kontrolü
+## 9. Aşama 5 — Yorum üretimi ve doğrulama
 
-- [ ] Yorum üreticisini analiz servisinden ayır.
-- [ ] Dil varsayılanını Türkçe yap.
-- [ ] Minimum/maksimum karakter sınırlarını ayarlardan al.
-- [ ] Üslup ayarlarını yapılandırılabilir tut: samimi, sade, esprili, ciddi.
-- [ ] Yorumun gönderinin gerçek içeriğiyle ilişkisini kontrol et.
-- [ ] Açıklamada olmayan kişisel deneyim, bilgi veya iddiayı ekleme.
-- [ ] Aynı veya çok benzer yorumların tekrarını engelle.
-- [ ] Emoji kullanımını yapılandırılabilir yap; varsayılanı ölçülü tut.
-- [ ] Hashtag, reklam, link, toplu etiketleme ve spam benzeri çıktıları varsayılan olarak reddet.
-- [ ] Yorumun hedef kişiyi aşağılaması, tehdit etmesi veya hassas çıkarım yapması halinde taslağı reddet.
-- [ ] Modelin birden fazla taslak üretmesi gerekiyorsa sayıyı sınırla.
-- [ ] Üretim maliyeti ve token kullanımını raporla.
+- [ ] Yorum uzunluğunu JSON ayarlarından al.
+- [ ] Dil ve üslubu yapılandır.
+- [ ] Aynı gönderi için tekrar üretimi engelle.
+- [ ] Önceki yorumlarla benzerlik kontrolü yap.
+- [ ] İçerikle alaka doğrulaması yap.
+- [ ] Boş, aşırı uzun, link/etiket spam'i veya uygunsuz çıktıyı reddet.
+- [ ] Yorum metnini ve kullanılan gönderi kimliğini kuyruk kaydına yaz.
+- [ ] Üretilen metnin kişisel deneyim veya kimlik iddiası uydurmadığını kontrol et.
 
-**Kabul ölçütleri:** Yorum belirtilen uzunlukta, Türkçe, içerikle alakalı ve tekrar kontrolünden geçmiş olur. Uygun olmayan içerik kuyruğa alınmaz.
+Kabul: yalnızca doğrulamadan geçen yorum kuyruğa eklenir.
 
-## 9. Aşama 6 — Kuyruk, onay ve geçmiş
+## 10. Aşama 6 — Yorum işlemi ve tam otonom çalışma
 
-- [ ] Kuyruk öğesi için kararlı kimlik oluştur.
-- [ ] Durumları tanımla: `pending`, `approved`, `rejected`, `published`, `failed`.
-- [ ] Taslak düzenleme ve reddetme akışını tanımla.
-- [ ] İlk sürümde onay zorunlu olsun.
-- [ ] Onaylanmamış taslağın yayımlanmasını kod seviyesinde engelle.
-- [ ] Her işlemde hedef hesap, medya kimliği, zaman ve sonuç kaydet.
-- [ ] Aynı onaylı taslağın iki kez yayımlanmasını engelle.
-- [ ] JSON dosyası yazımında atomik güncelleme uygula.
-- [ ] Eşzamanlı Actions çalışmasına karşı kilit/concurrency stratejisi uygula.
-- [ ] Geçmiş dosyalarının büyümesini yönet.
+- [ ] `core/comment_manager.py` oluştur.
+- [ ] Varsayılan çalışma modunu `autonomous` olarak tanımla; ilk gerçek hesap testinde ayrıca `dry_run` modu kullan.
+- [ ] JSON'da `publishing_enabled` anahtarı ekle.
+- [ ] Yorum işlemini yalnızca açıkça etkinleştirildiğinde çalıştır.
+- [ ] İşlem öncesi hedef hesap ve gönderi kimliğini doğrula.
+- [ ] Başarılı işlem kimliğini ve zamanını kaydet.
+- [ ] Belirsiz ağ hatasında aynı yorumu körlemesine yeniden gönderme; önce sonuç kontrolü yap.
+- [ ] Oturum geçersiz, platform engeli veya beklenmeyen yanıt durumunda güvenli dur.
+- [ ] Platformun hız sınırlarına uy; limit atlatma veya tespit gizleme mantığı ekleme.
+- [ ] Tek bir çalışmada yapılacak işlem sayısını JSON'dan sınırla.
 
-**Kabul ölçütleri:** Onay olmadan yayımlama yolu yoktur; durum geçişleri test edilmiştir; tekrar işlem güvenlidir.
+Kabul: dry-run gerçek işlem yapmaz; otonom mod sadece açık ayarla devreye girer; tekrar gönderim koruması çalışır; tüm sonuçlar kaydedilir.
 
-## 10. Aşama 7 — Yayımlama adaptörü
+## 11. Aşama 7 — Tek hesap uçtan uca prototip
 
-- [ ] Resmî API'nin ilgili yorum işlemini gerçekten desteklediğini yeniden doğrula.
-- [ ] Hedef hesap ve medya için gerekli yetkiyi kontrol et.
-- [ ] Özelliği varsayılan olarak kapalı tut.
-- [ ] Açık kullanıcı ayarı ve geçerli onay olmadan yayımlama yapma.
-- [ ] Platform kota ve hız sınırlarına uy.
-- [ ] Başarılı yanıtı ve platform yorum kimliğini kaydet.
-- [ ] Belirsiz ağ hatasında körlemesine tekrar gönderme; önce önceki işlemin sonucunu doğrula.
-- [ ] Desteklenmiyorsa taslağı dışa aktarma/manuel kullanım yolunu tamamla.
+- [ ] Tek hedef hesapla test.
+- [ ] Yeni gönderi algılama testi.
+- [ ] Gemini içerik analizi testi.
+- [ ] Yorum üretim ve kalite testi.
+- [ ] Dry-run workflow testi.
+- [ ] Secret maskeleme testi.
+- [ ] Geçersiz/expired cookie testi.
+- [ ] Hata sonrası toparlanma testi.
+- [ ] Gerçek işlem testi için ayrı, açık kullanıcı etkinleştirmesi kullan.
+- [ ] Sonuçları README'ye ekle.
 
-**Kabul ölçütleri:** Yalnızca resmî olarak desteklenen ve yetkilendirilmiş işlemler yapılır. Destek yoksa sistem taslak üretimiyle çalışmaya devam eder.
+Kabul: uçtan uca akış gerçek veride doğrulanır; test ile canlı işlem ayrıdır.
 
-## 11. Aşama 8 — Çoklu hesap
+## 12. Aşama 8 — Çoklu hesap
 
-Tek hesaplı sürüm kararlı hale gelmeden başlama.
+Tek hesap sürümü kararlı olduktan sonra:
 
-- [ ] Hesapları benzersiz dahili kimlikle tanımla.
-- [ ] Her hesap için izleme ve yorum yetkilerini ayrı tut.
-- [ ] Her hesabın Secrets ve token kapsamını izole et.
-- [ ] Hesap başına kontrol sıklığı ve limitler tanımla.
-- [ ] Bir hesabın hatası diğer hesapları durdurmasın.
-- [ ] Hesap bazlı geçmiş ve kuyruk ayrımı yap.
-- [ ] Hesaplar arası yanlış gönderim riskine karşı hedef doğrulaması ekle.
+- [ ] Hesap bazlı Secret isimlendirmesi tasarla.
+- [ ] Hesap bazlı izleme/yorum yapılandırması ekle.
+- [ ] Oturumları birbirinden izole et.
+- [ ] Bir hesabın hatası diğer hesapları etkilemesin.
+- [ ] Hesap bazlı state, queue ve history oluştur.
+- [ ] Her işlem öncesi hedef hesap eşleşmesini doğrula.
 - [ ] Çoklu hesap testleri yaz.
 
-## 12. Aşama 9 — Test, gözlemleme ve canlıya hazırlık
+## 13. Aşama 9 — Dayanıklılık ve raporlama
 
-- [ ] Birim testleri.
-- [ ] API istemcisi için kontrollü fixture testleri.
-- [ ] Gemini yanıt şeması testleri.
-- [ ] Tekrar gönderi ve tekrar yorum testleri.
-- [ ] Onay kapısı testleri.
-- [ ] GitHub Actions iş akışı testi.
-- [ ] Hata ve kota senaryoları.
-- [ ] Loglarda token/secret sızıntısı taraması.
-- [ ] README kurulum ve sorun giderme bölümü.
-- [ ] Canlıya geçiş kontrol listesi.
-- [ ] Bilinen sınırlamaları açıkça belgele.
+- [ ] GitHub Actions Summary oluştur.
+- [ ] Başarılı/başarısız kontrol sayılarını raporla.
+- [ ] Secret ve kişisel veri sızıntı taraması ekle.
+- [ ] Kota, timeout, expired session ve platform yanıtlarını sınıflandır.
+- [ ] JSON state tutarlılığını doğrula.
+- [ ] Gerekirse kalıcı depolama tasarla.
+- [ ] README sorun giderme rehberi oluştur.
 
-## 13. Ayar dosyası gereksinimleri
+## 14. JSON ayar gereksinimleri
 
-`config/settings.example.json` en az şu grupları içermelidir:
+`config/settings.example.json` içinde en az:
 
-- `app`: uygulama adı, ortam, log seviyesi.
-- `monitor`: hedef kullanıcı adı/hesap referansı, kontrol aralığı, ilk çalıştırma politikası.
-- `comment_accounts`: yorum hesabı referansları (secret değerleri değil).
-- `gemini`: model, sıcaklık, maksimum çıktı, zaman aşımı.
-- `comment`: dil, minimum/maksimum uzunluk, üslup, emoji politikası.
-- `approval`: onay zorunluluğu ve otomatik yayımlamanın kapalı varsayılanı.
-- `limits`: tur başına gönderi, günlük taslak, tekrar deneme ve bekleme sınırları.
-- `storage`: durum, geçmiş ve kuyruk dosyaları.
-- `features`: medya analizi ve yayımlama gibi özellik anahtarları.
+- `app.enabled`
+- `app.timezone`
+- `monitor.target_username`
+- `monitor.check_interval_minutes`
+- `monitor.initial_sync`
+- `instagram.session_secret_name` (varsayılan: `INSTAGRAM_SESSION_COOKIE`)
+- `gemini.model`
+- `gemini.language`
+- `comment.style`
+- `comment.min_characters`
+- `comment.max_characters`
+- `comment.avoid_repeated_comments`
+- `execution.mode` (dry_run/autonomous)
+- `execution.publishing_enabled`
+- `execution.max_actions_per_run`
+- `storage.state_file`
+- `storage.history_file`
+- `storage.queue_file`
 
-Ayar doğrulaması bilinmeyen alanları, hatalı tipleri ve mantıksız aralıkları yakalamalıdır.
+Secret değerinin kendisi JSON'da bulunamaz. Yalnızca Secret adı referans edilebilir.
 
-## 14. Her aşama sonunda rapor formatı
+## 15. Her aşama sonu raporu
 
-Her aşama sonunda şu başlıklarla kısa ve somut rapor ver:
+1. Tamamlanan işler.
+2. Değiştirilen dosyalar.
+3. Çalıştırılan testler ve gerçek sonuçlar.
+4. Gerçek hesap/API doğrulaması mı, mock mu?
+5. Açık sorunlar ve platform kısıtları.
+6. Sonraki aşama.
 
-1. **Tamamlanan işler:** Gerçekten yapılanlar.
-2. **Değişen dosyalar:** Dosya yolu ve amacı.
-3. **Testler:** Çalıştırılan komut ve gerçek sonuç.
-4. **Doğrulama:** Gerçek API mi, mock mu, statik kontrol mü?
-5. **Açık sorunlar:** Engeller ve bilinmeyenler.
-6. **Sonraki aşama:** Başlanacak tek sonraki aşama.
+Test edilmemiş özelliği tamamlandı gösterme. Oturum çerezinin geçerli olduğunu doğrulamadan çalışıyor deme.
 
-Bir test çalıştırılmadıysa geçtiğini söyleme. Bir API çağrısı doğrulanmadıysa çalışıyor deme.
+## 16. İlk görev
 
-## 15. İlk görev
-
-Şimdi yalnızca **Aşama 0** üzerinde çalış:
-
-1. Depoyu incele.
-2. Mevcut dosyaları ve README/TODO belgelerini oku.
-3. Eksik başlangıç dosyalarını oluştur.
-4. Yapılandırma şemasını ve güvenli secret yönetimini kur.
-5. pytest testlerini ekle.
-6. Testleri çalıştır.
-7. Sonuç raporunu ver.
-
-Aşama 0 tamamlanmadan Instagram veya Gemini canlı entegrasyonuna geçme. Kullanıcıdan gerekli bilgi/izin olmadan dış hesaplarda işlem yapma.
+Şimdi yalnızca Aşama 0'ı uygula. Depoyu incele, mevcut dosyaları koru, yapılandırma doğrulamasını ve test altyapısını kur. Instagram oturumunu veya Gemini bağlantısını henüz çalıştırma. Sonunda gerçek test sonuçlarını raporla.
