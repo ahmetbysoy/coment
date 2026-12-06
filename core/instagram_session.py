@@ -1,4 +1,4 @@
-"""Instagram session — Playwright ile web arayüzü üzerinden sessionid çereziyle.
+"""Instagram session — Playwright APIRequestContext ile sessionid çereziyle.
 
 - `INSTAGRAM_SESSION_COOKIE` ortam değişkeninden sessionid alınır.
 - Playwright APIRequestContext ile gerçek tarayıcı davranışını simüte eder.
@@ -24,8 +24,6 @@ class InstagramSession:
         self.sessionid = sessionid or get_secret("INSTAGRAM_SESSION_COOKIE")
         self.session_cookie_value = self.sessionid
         self._playwright = None
-        self._browser = None
-        self._context = None
         self._api_request: Optional[APIRequestContext] = None
         self._initialized = False
 
@@ -33,31 +31,12 @@ class InstagramSession:
         if self._initialized:
             return
         self._playwright = await async_playwright().start()
-        self._browser = await self._playwright.chromium.launch(headless=True)
-        self._context = await self._browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            ),
-            locale="tr-TR",
+        # APIRequestContext doğrudan oluşturulur (browser gerekmez, CDP cookie hatası çıkmaz)
+        self._api_request = await self._playwright.request.new_context(
+            extra_http_headers={
+                "Cookie": f"sessionid={self.session_cookie_value}",
+            }
         )
-        # Instagram çerezini context'e ekle
-        if self.session_cookie_value:
-            await self._context.add_cookies(
-                [
-                    {
-                        "name": "sessionid",
-                        "value": self.session_cookie_value,
-                        "domain": ".instagram.com",
-                        "path": "/",
-                        "secure": True,
-                        "httpOnly": True,
-                        "sameSite": "Lax",
-                    }
-                ]
-            )
-        self._api_request = self._context.request
         self._initialized = True
 
     def _default_headers(self) -> dict:
@@ -131,14 +110,9 @@ class InstagramSession:
             return False, f"{type(exc).__name__}: {str(exc)[:200]}"
 
     async def close(self) -> None:
-        if self._context:
+        if self._api_request:
             try:
-                await self._context.close()
-            except Exception:
-                pass
-        if self._browser:
-            try:
-                await self._browser.close()
+                await self._api_request.dispose()
             except Exception:
                 pass
         if self._playwright:
