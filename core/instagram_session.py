@@ -26,7 +26,7 @@ class InstagramSession:
         self._playwright = None
         self._browser = None
         self._context = None
-        self._request: Optional[APIRequestContext] = None
+        self._api_request: Optional[APIRequestContext] = None
         self._initialized = False
 
     async def _ensure_initialized(self) -> None:
@@ -57,7 +57,7 @@ class InstagramSession:
                     }
                 ]
             )
-        self._request = await self._context.request
+        self._api_request = self._context.request
         self._initialized = True
 
     def _default_headers(self) -> dict:
@@ -76,16 +76,16 @@ class InstagramSession:
         **kwargs,
     ) -> Tuple[object, Optional[str]]:
         await self._ensure_initialized()
-        assert self._request is not None
+        assert self._api_request is not None
 
         headers = dict(self._default_headers())
         if "headers" in kwargs:
             headers.update(kwargs.pop("headers"))
 
         if method.upper() == "GET":
-            resp = await self._request.get(url, headers=headers, **kwargs)
+            resp = await self._api_request.get(url, headers=headers, **kwargs)
         else:
-            resp = await self._request.post(url, headers=headers, **kwargs)
+            resp = await self._api_request.post(url, headers=headers, **kwargs)
 
         new_cookie = self._extract_new_cookie(resp)
         return resp, new_cookie

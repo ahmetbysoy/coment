@@ -84,7 +84,7 @@ async def run_once() -> int:
             "reason": reason,
         }
         state_mgr.append_history(entry)
-        ig_session.close()
+        await ig_session.close()
         return 1
     print("coment: Instagram oturumu geçerli")
 
@@ -98,7 +98,7 @@ async def run_once() -> int:
 
     if not posts:
         print("coment: yeni gönderi yok")
-        ig_session.close()
+        await ig_session.close()
         return 0
 
     # 4. Gemini oturumu
