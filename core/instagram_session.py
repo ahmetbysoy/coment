@@ -82,7 +82,7 @@ class InstagramSession:
             if ord(ch) >= 0x20 and ord(ch) != 0x7F and ch not in ";,"
         )
         await self._page.evaluate(
-            "(sid) => { document.cookie = 'sessionid=' + sid + '; domain=instagram.com; path=/; secure'; }",
+            "(sid) => { document.cookie = 'sessionid=' + sid + '; domain=.instagram.com; path=/; secure; samesite=Lax'; }",
             safe_value,
         )
 
