@@ -21,13 +21,40 @@ class InstagramSessionError(Exception):
 
 class InstagramSession:
     def __init__(self, sessionid: Optional[str] = None) -> None:
-        self.sessionid = sessionid or get_secret("INSTAGRAM_SESSION_COOKIE")
-        self.session_cookie_value = self.sessionid
+        raw = sessionid or get_secret("INSTAGRAM_SESSION_COOKIE")
+        self.session_cookie_value = self._extract_sessionid(raw)
         self._playwright = None
         self._browser = None
         self._context = None
+        self._page = None
         self._api_request: Optional[APIRequestContext] = None
         self._initialized = False
+
+    @staticmethod
+    def _extract_sessionid(raw: Optional[str]) -> Optional[str]:
+        """Secret değerinden sadece sessionid çerez değerini çıkarır.
+
+        Şu formatları destekler:
+        - Sadece değer: "abc123def456"
+        - Tam çerez: "sessionid=abc123def456; Domain=instagram.com; ..."
+        - Noktalı virgülle ayrılmış: "abc123def456; ..."
+        """
+        if not raw:
+            return None
+        value = raw.strip()
+        # "sessionid=" ön eki varsa, değerini çıkar
+        if "sessionid=" in value.lower():
+            idx = value.lower().index("sessionid=")
+            value = value[idx + len("sessionid="):]
+        # Noktalı virgül veya virgül varsa, ilk parçayı al
+        for sep in [";", ","]:
+            if sep in value:
+                value = value.split(sep, 1)[0]
+        value = value.strip()
+        # Çift tırnak içindeyse, çıkar
+        if value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        return value or None
 
     async def _ensure_initialized(self) -> None:
         if self._initialized:
@@ -42,7 +69,7 @@ class InstagramSession:
             ),
             locale="tr-TR",
         )
-        # Instagram çerezini context'e ekle
+        # Instagram çerezini context'e ekle (CDP)
         if self.session_cookie_value:
             await self._add_session_cookie()
         self._api_request = self._context.request
@@ -50,23 +77,20 @@ class InstagramSession:
 
     async def _add_session_cookie(self) -> None:
         """Instagram sessionid çerezini context'e ekler. Farklı formatları dener."""
-        cookie_value = (self.session_cookie_value or "").strip()
+        cookie_value = self.session_cookie_value
         cookie_variants = [
-            # Minimal: domain + path (no url)
             {
                 "name": "sessionid",
                 "value": cookie_value,
                 "domain": ".instagram.com",
                 "path": "/",
             },
-            # Minimal: domain + path (no leading dot)
             {
                 "name": "sessionid",
                 "value": cookie_value,
                 "domain": "instagram.com",
                 "path": "/",
             },
-            # url only (no domain, no path)
             {
                 "name": "sessionid",
                 "value": cookie_value,
@@ -81,7 +105,6 @@ class InstagramSession:
             except Exception as exc:
                 last_error = exc
                 continue
-        # Tüm formatlar başarısız oldu, hatayı fırlat
         if last_error:
             raise last_error
 
