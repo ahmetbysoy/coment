@@ -229,7 +229,7 @@ async def run_once() -> int:
             healed_cookies["instagram"] = new_ig_cookie
 
     # Kapanış
-    ig_session.close()
+    await ig_session.close()
     await gemini.close()
     await analyzer.close()
 

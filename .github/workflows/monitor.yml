@@ -2,7 +2,7 @@ name: coment-monitor
 
 on:
   schedule:
-    - cron: '*/30 * * * *'  # her 30 dakikada bir (JSON'daki check_interval_minutes ile uyumlu)
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -29,6 +29,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Playwright browser kur
+        run: |
+          python -m playwright install chromium
+          sudo apt-get update -y && sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes1 libxrandr2 libgbm1 libasound2
 
       - name: comentı çalıştır
         env:

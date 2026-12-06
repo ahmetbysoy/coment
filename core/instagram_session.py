@@ -1,24 +1,16 @@
-"""Instagram session — doğrudan web arayüzü üzerinden sessionid çereziyle.
+"""Instagram session — Playwright ile web arayüzü üzerinden sessionid çereziyle.
 
 - `INSTAGRAM_SESSION_COOKIE` ortam değişkeninden sessionid alınır.
-- `curl_cffi` browser fingerprint'imasıyla (chrome120) Instagram'a salt-okunur istek atılır.
+- Playwright APIRequestContext ile gerçek tarayıcı davranışını simüte eder.
 - Çerez değeri asla loglanmaz.
-- Yanıtdan gelen yeni `Set-Cookie` başlıkları yakalanıp döndürülür (self-healing için).
+- Yanıtdan gelen yeni `Set-Cookie` başlıkları yakalanıp döndürülür (self-healing).
 """
 
 from __future__ import annotations
 
 from typing import Optional, Tuple
 
-import httpx
-
-try:
-    from curl_cffi import requests as curl_requests
-
-    _CURL_CFFI_AVAILABLE = True
-except Exception:  # pragma: no cover
-    curl_requests = None  # type: ignore[assignment]
-    _CURL_CFFI_AVAILABLE = False
+from playwright.async_api import async_playwright, APIRequestContext
 
 from core.security import get_secret, SecretMask
 
@@ -31,23 +23,45 @@ class InstagramSession:
     def __init__(self, sessionid: Optional[str] = None) -> None:
         self.sessionid = sessionid or get_secret("INSTAGRAM_SESSION_COOKIE")
         self.session_cookie_value = self.sessionid
-        self._client = self._build_client()
+        self._playwright = None
+        self._browser = None
+        self._context = None
+        self._request: Optional[APIRequestContext] = None
+        self._initialized = False
 
-    def _build_client(self):
-        if _CURL_CFFI_AVAILABLE:
-            return curl_requests.AsyncSession(
-                impersonate="chrome120",
-                headers=self._default_headers(),
-            )
-        return httpx.AsyncClient(headers=self._default_headers())
-
-    def _default_headers(self) -> dict:
-        return {
-            "User-Agent": (
+    async def _ensure_initialized(self) -> None:
+        if self._initialized:
+            return
+        self._playwright = await async_playwright().start()
+        self._browser = await self._playwright.chromium.launch(headless=True)
+        self._context = await self._browser.new_context(
+            user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/120.0.0.0 Safari/537.36"
             ),
+            locale="tr-TR",
+        )
+        # Instagram çerezini context'e ekle
+        if self.session_cookie_value:
+            await self._context.add_cookies(
+                [
+                    {
+                        "name": "sessionid",
+                        "value": self.session_cookie_value,
+                        "domain": ".instagram.com",
+                        "path": "/",
+                        "secure": True,
+                        "httpOnly": True,
+                        "sameSite": "Lax",
+                    }
+                ]
+            )
+        self._request = await self._context.request
+        self._initialized = True
+
+    def _default_headers(self) -> dict:
+        return {
             "Accept": "*/*",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
             "Referer": "https://www.instagram.com/",
@@ -55,32 +69,29 @@ class InstagramSession:
             "X-Requested-With": "XMLHttpRequest",
         }
 
-    def _cookie_header(self) -> str:
-        return f"sessionid={self.session_cookie_value}" if self.session_cookie_value else ""
-
     async def _request(
         self,
         method: str,
         url: str,
         **kwargs,
-    ) -> Tuple[httpx.Response, Optional[str]]:
+    ) -> Tuple[object, Optional[str]]:
+        await self._ensure_initialized()
+        assert self._request is not None
+
         headers = dict(self._default_headers())
-        if self.session_cookie_value:
-            headers["Cookie"] = self._cookie_header()
         if "headers" in kwargs:
             headers.update(kwargs.pop("headers"))
 
-        if _CURL_CFFI_AVAILABLE:
-            resp = await self._client.request(
-                method, url, headers=headers, impersonate="chrome120", **kwargs
-            )
+        if method.upper() == "GET":
+            resp = await self._request.get(url, headers=headers, **kwargs)
         else:
-            resp = await self._client.request(method, url, headers=headers, **kwargs)
+            resp = await self._request.post(url, headers=headers, **kwargs)
 
         new_cookie = self._extract_new_cookie(resp)
         return resp, new_cookie
 
-    def _extract_new_cookie(self, resp: httpx.Response) -> Optional[str]:
+    @staticmethod
+    def _extract_new_cookie(resp) -> Optional[str]:
         set_cookie = resp.headers.get("set-cookie") or resp.headers.get("Set-Cookie")
         if not set_cookie:
             return None
@@ -90,10 +101,10 @@ class InstagramSession:
                 return part.split("=", 1)[1]
         return None
 
-    async def get(self, url: str, **kwargs) -> Tuple[httpx.Response, Optional[str]]:
+    async def get(self, url: str, **kwargs) -> Tuple[object, Optional[str]]:
         return await self._request("GET", url, **kwargs)
 
-    async def post(self, url: str, **kwargs) -> Tuple[httpx.Response, Optional[str]]:
+    async def post(self, url: str, **kwargs) -> Tuple[object, Optional[str]]:
         return await self._request("POST", url, **kwargs)
 
     async def validate_session(self) -> tuple[bool, str]:
@@ -107,20 +118,32 @@ class InstagramSession:
             )
             if new_cookie:
                 self.session_cookie_value = new_cookie
-            if resp.status_code == 200:
+            if resp.status == 200:
                 return True, "oturum geçerli"
-            if resp.status_code in (401, 403):
+            if resp.status in (401, 403):
                 return False, "oturum geçersiz (401/403)"
-            if resp.status_code == 429:
+            if resp.status == 429:
                 return False, "rate limit (429)"
-            return False, f"beklenmeyen yanıt: {resp.status_code}"
+            return False, f"beklenmeyen yanıt: {resp.status}"
         except InstagramSessionError:
             raise
         except Exception as exc:  # pragma: no cover - ağ hatası
             return False, f"{type(exc).__name__}: {SecretMask.mask(str(exc))[:120]}"
 
     async def close(self) -> None:
-        try:
-            await self._client.aclose()
-        except Exception:
-            pass
+        if self._context:
+            try:
+                await self._context.close()
+            except Exception:
+                pass
+        if self._browser:
+            try:
+                await self._browser.close()
+            except Exception:
+                pass
+        if self._playwright:
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+        self._initialized = False
