@@ -2,12 +2,15 @@ name: coment-monitor
 
 on:
   schedule:
-    - cron: '*/60 * * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 concurrency:
   group: coment-monitor
   cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   monitor:
@@ -34,6 +37,10 @@ jobs:
       - name: Playwright browser kur
         run: |
           python -m playwright install chromium
+
+      - name: IP teşhisi (runner IP'sini ve Instagram erişimini gösterir)
+        run: |
+          python scripts/diag_ip.py
 
       - name: Bağlantı tanıma (Instagram erişim)
         env:
