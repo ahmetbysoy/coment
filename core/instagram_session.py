@@ -32,26 +32,17 @@ class InstagramSession:
 
     @staticmethod
     def _extract_sessionid(raw: Optional[str]) -> Optional[str]:
-        """Secret değerinden sadece sessionid çerez değerini çıkarır.
-
-        Şu formatları destekler:
-        - Sadece değer: "abc123def456"
-        - Tam çerez: "sessionid=abc123def456; Domain=instagram.com; ..."
-        - Noktalı virgülle ayrılmış: "abc123def456; ..."
-        """
+        """Secret değerinden sadece sessionid çerez değerini çıkarır."""
         if not raw:
             return None
         value = raw.strip()
-        # "sessionid=" ön eki varsa, değerini çıkar
         if "sessionid=" in value.lower():
             idx = value.lower().index("sessionid=")
             value = value[idx + len("sessionid="):]
-        # Noktalı virgül veya virgül varsa, ilk parçayı al
         for sep in [";", ","]:
             if sep in value:
                 value = value.split(sep, 1)[0]
         value = value.strip()
-        # Çift tırnak içindeyse, çıkar
         if value.startswith('"') and value.endswith('"'):
             value = value[1:-1]
         return value or None
@@ -69,44 +60,31 @@ class InstagramSession:
             ),
             locale="tr-TR",
         )
-        # Instagram çerezini context'e ekle (CDP)
+        self._page = await self._context.new_page()
+        # Instagram sayfasına git (çerez domain'i için gerekli)
+        await self._page.goto(
+            "https://www.instagram.com",
+            wait_until="domcontentloaded",
+            timeout=30000,
+        )
+        # sessionid çerezini document.cookie ile ayarla (CDP validation'ı bypass eder)
         if self.session_cookie_value:
-            await self._add_session_cookie()
+            await self._set_cookie_via_js()
         self._api_request = self._context.request
         self._initialized = True
 
-    async def _add_session_cookie(self) -> None:
-        """Instagram sessionid çerezini context'e ekler. Farklı formatları dener."""
+    async def _set_cookie_via_js(self) -> None:
+        """document.cookie ile çerez ayarlar."""
         cookie_value = self.session_cookie_value
-        cookie_variants = [
-            {
-                "name": "sessionid",
-                "value": cookie_value,
-                "domain": ".instagram.com",
-                "path": "/",
-            },
-            {
-                "name": "sessionid",
-                "value": cookie_value,
-                "domain": "instagram.com",
-                "path": "/",
-            },
-            {
-                "name": "sessionid",
-                "value": cookie_value,
-                "url": "https://www.instagram.com",
-            },
-        ]
-        last_error = None
-        for cookie in cookie_variants:
-            try:
-                await self._context.add_cookies([cookie])
-                return  # Başarılı
-            except Exception as exc:
-                last_error = exc
-                continue
-        if last_error:
-            raise last_error
+        # Geçersiz karakterleri temizle
+        safe_value = "".join(
+            ch for ch in cookie_value
+            if ord(ch) >= 0x20 and ord(ch) != 0x7F and ch not in ";,"
+        )
+        await self._page.evaluate(
+            "(sid) => { document.cookie = 'sessionid=' + sid + '; domain=instagram.com; path=/; secure'; }",
+            safe_value,
+        )
 
     def _default_headers(self) -> dict:
         return {
@@ -179,6 +157,11 @@ class InstagramSession:
             return False, f"{type(exc).__name__}: {str(exc)[:200]}"
 
     async def close(self) -> None:
+        if self._page:
+            try:
+                await self._page.close()
+            except Exception:
+                pass
         if self._context:
             try:
                 await self._context.close()
