@@ -115,6 +115,7 @@ class InstagramSession:
                     const resp = await fetch(url, {
                         method: method,
                         headers: headers,
+                        credentials: 'include',
                         redirect: 'manual'
                     });
                     const text = await resp.text();
