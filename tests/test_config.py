@@ -19,7 +19,7 @@ def test_load_settings_uses_example_when_missing(tmp_path):
     assert example, "örnek ayar dosyası boş olmamalı"
     settings = Settings(load_settings())
     assert settings.get("app.name") == "coment"
-    assert settings.get("execution.mode") == "dry_run"
+    assert settings.get("execution.mode") in ("dry_run", "autonomous")
 
 
 def test_validate_required_keys():

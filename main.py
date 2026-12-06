@@ -219,7 +219,7 @@ async def run_once() -> int:
     # 5. Self-healing: yeni çerezleri GitHub Secret'ına yaz
     secret_mgr = SecretManager()
     if secret_mgr.is_configured():
-        new_ig_cookie = ig_session.sessionid
+        new_ig_cookie = ig_session.session_cookie_value
         if new_ig_cookie:
             secret_name = settings.get(
                 "instagram.session_secret_name", "INSTAGRAM_SESSION_COOKIE"

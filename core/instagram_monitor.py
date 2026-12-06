@@ -1,4 +1,4 @@
-"""Hedef Instagram profilinin yeni gönderilerini izler (instagrapi ile)."""
+"""Hedef Instagram profilinin yeni gönderilerini izler (web arayüzü üzerinden)."""
 
 from __future__ import annotations
 
@@ -25,31 +25,35 @@ class InstagramMonitor:
         self, username: str, max_posts: int = 5
     ) -> List[Post]:
         """Kullanıcının son gönderilerini döndürür."""
-        import asyncio
-
-        return await asyncio.to_thread(self._fetch_posts, username, max_posts)
-
-    def _fetch_posts(self, username: str, max_posts: int) -> List[Post]:
         posts: List[Post] = []
         try:
-            cl = self.session.get_client()
-            user_id = cl.user_id_from_username(username)
-            medias = cl.user_medias(user_id, amount=max_posts)
+            resp, _ = await self.session.get(
+                f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}"
+            )
+            if resp.status_code != 200:
+                return posts
 
-            for media in medias[:max_posts]:
-                post_id = str(media.pk)
-                shortcode = media.code or ""
-                caption = media.caption_text or ""
-                media_url = media.thumbnail_url or None
+            data = resp.json()
+            user = data.get("data", {}).get("user")
+            if not user:
+                return posts
 
-                if media.media_type == 2:
-                    media_type = "video"
-                elif media.media_type == 8:
-                    media_type = "carousel"
-                else:
-                    media_type = "image"
+            edge_media = user.get("edge_owner_to_timeline_media", {})
+            edges = edge_media.get("edges", [])[:max_posts]
 
-                taken_at = str(media.taken_at) if media.taken_at else None
+            for edge in edges:
+                node = edge.get("node", {})
+                post_id = str(node.get("id", ""))
+                shortcode = node.get("shortcode", "")
+                caption_nodes = node.get("edge_media_to_caption", {}).get("edges", [])
+                caption = (
+                    caption_nodes[0].get("node", {}).get("text", "")
+                    if caption_nodes
+                    else ""
+                )
+                media_url = node.get("display_url")
+                media_type = "video" if node.get("is_video") else "image"
+                taken_at = node.get("taken_at_timestamp")
                 permalink = f"https://www.instagram.com/p/{shortcode}/" if shortcode else ""
 
                 posts.append(
@@ -59,11 +63,10 @@ class InstagramMonitor:
                         caption=caption,
                         media_url=media_url,
                         media_type=media_type,
-                        taken_at=taken_at,
+                        taken_at=str(taken_at) if taken_at else None,
                         permalink=permalink,
                     )
                 )
         except Exception:
-            # Boş liste döner, çağrıcı hata yönetir
             pass
         return posts
