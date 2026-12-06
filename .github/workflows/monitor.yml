@@ -2,7 +2,7 @@ name: coment-monitor
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '*/60 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -24,6 +24,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
 
       - name: Bağımlılıkları kur
         run: |
@@ -33,6 +34,18 @@ jobs:
       - name: Playwright browser kur
         run: |
           python -m playwright install chromium
+
+      - name: Bağlantı tanıma (Instagram erişim)
+        env:
+          INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
+        run: |
+          python test_runner_connectivity.py || true
+
+      - name: Çerez teslimat tanıma
+        env:
+          INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
+        run: |
+          python test_cookie_delivery.py || true
 
       - name: comentı çalıştır
         env:
@@ -45,10 +58,11 @@ jobs:
           python main.py
 
       - name: State ve database dosyalarını commit et
-        if: always()
+        if: success() || failure()
         run: |
           git config user.name "coment-bot"
           git config user.email "coment-bot@users.noreply.github.com"
+          git pull --rebase origin main || true
           git add database/ state.json history.json queue.json config/settings.json 2>/dev/null || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(coment): update state and database files"
