@@ -117,7 +117,7 @@ class InstagramSession:
         except InstagramSessionError:
             raise
         except Exception as exc:  # pragma: no cover - ağ hatası
-            return False, f"ağ hatası: {SecretMask.mask(str(exc))}"
+            return False, f"{type(exc).__name__}: {SecretMask.mask(str(exc))[:120]}"
 
     async def close(self) -> None:
         try:
