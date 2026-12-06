@@ -118,7 +118,7 @@ class GeminiSession:
             except GeminiSessionError:
                 raise
             except Exception as exc:  # pragma: no cover - ağ hatası
-                last_error = f"{type(exc).__name__}: {SecretMask.mask(str(exc))[:120]}"
+                last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
 
         raise GeminiSessionError(last_error or "Gemini'den yanıt alınamadı")
 
