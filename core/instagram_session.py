@@ -32,11 +32,7 @@ class InstagramSession:
             return
         self._playwright = await async_playwright().start()
         # APIRequestContext doğrudan oluşturulur (browser gerekmez, CDP cookie hatası çıkmaz)
-        self._api_request = await self._playwright.request.new_context(
-            extra_http_headers={
-                "Cookie": f"sessionid={self.session_cookie_value}",
-            }
-        )
+        self._api_request = await self._playwright.request.new_context()
         self._initialized = True
 
     def _default_headers(self) -> dict:
@@ -58,6 +54,8 @@ class InstagramSession:
         assert self._api_request is not None
 
         headers = dict(self._default_headers())
+        if self.session_cookie_value:
+            headers["Cookie"] = f"sessionid={self.session_cookie_value}"
         if "headers" in kwargs:
             headers.update(kwargs.pop("headers"))
 
