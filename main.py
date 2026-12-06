@@ -74,7 +74,7 @@ async def run_once() -> int:
 
     # 2. Instagram oturumu (instagrapi ile)
     ig_session = InstagramSession()
-    ok, reason = ig_session.validate_session()  # senkron çağrı
+    ok, reason = await ig_session.validate_session()
     if not ok:
         print(f"coment: Instagram oturumu geçerli değil: {reason}")
         entry = {
