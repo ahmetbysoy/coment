@@ -44,21 +44,49 @@ class InstagramSession:
         )
         # Instagram çerezini context'e ekle
         if self.session_cookie_value:
-            await self._context.add_cookies(
-                [
-                    {
-                        "name": "sessionid",
-                        "value": self.session_cookie_value,
-                        "domain": "instagram.com",
-                        "path": "/",
-                        "secure": True,
-                        "httpOnly": True,
-                        "sameSite": "Lax",
-                    }
-                ]
-            )
+            await self._add_session_cookie()
         self._api_request = self._context.request
         self._initialized = True
+
+    async def _add_session_cookie(self) -> None:
+        """Instagram sessionid çerezini context'e ekler. Farklı formatları dener."""
+        cookie_variants = [
+            # Tam format
+            {
+                "name": "sessionid",
+                "value": self.session_cookie_value,
+                "domain": "instagram.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "sameSite": "Lax",
+            },
+            # Minimal format
+            {
+                "name": "sessionid",
+                "value": self.session_cookie_value,
+                "domain": "instagram.com",
+                "path": "/",
+            },
+            # url ile (domain yerine)
+            {
+                "name": "sessionid",
+                "value": self.session_cookie_value,
+                "url": "https://www.instagram.com",
+                "path": "/",
+            },
+        ]
+        last_error = None
+        for cookie in cookie_variants:
+            try:
+                await self._context.add_cookies([cookie])
+                return  # Başarılı
+            except Exception as exc:
+                last_error = exc
+                continue
+        # Tüm formatlar başarısız oldu, hatayı fırlat
+        if last_error:
+            raise last_error
 
     def _default_headers(self) -> dict:
         return {
