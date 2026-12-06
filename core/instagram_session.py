@@ -8,12 +8,21 @@
 
 from __future__ import annotations
 
-import json
-from typing import Optional, Tuple
+import logging
+from typing import Optional, Set, Tuple
 
 from playwright.async_api import async_playwright
 
+from core.proxy_pool import get_proxy_candidates, to_playwright_proxy
 from core.security import get_secret, SecretMask
+
+log = logging.getLogger("coment.instagram")
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
 
 
 class InstagramSessionError(Exception):
@@ -28,6 +37,8 @@ class InstagramSession:
         self._browser = None
         self._context = None
         self._page = None
+        self._proxy: Optional[str] = None
+        self._bad_proxies: Set[str] = set()
         self._initialized = False
 
     @staticmethod
@@ -47,30 +58,44 @@ class InstagramSession:
             value = value[1:-1]
         return value or None
 
-    async def _ensure_initialized(self) -> None:
-        if self._initialized:
-            return
+    async def _launch(self, proxy: Optional[str]) -> None:
+        """Verilen proxy ile Playwright'ı başlatır (proxy=None → doğrudan bağlantı)."""
         self._playwright = await async_playwright().start()
-        self._browser = await self._playwright.chromium.launch(headless=True)
+        kw: dict = {"headless": True}
+        if proxy:
+            kw["proxy"] = to_playwright_proxy(proxy)
+        self._browser = await self._playwright.chromium.launch(**kw)
         self._context = await self._browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            ),
+            user_agent=USER_AGENT,
             locale="tr-TR",
         )
         self._page = await self._context.new_page()
-        # Instagram sayfasına git (çerez domain'i için gerekli)
         await self._page.goto(
             "https://www.instagram.com",
             wait_until="domcontentloaded",
-            timeout=30000,
+            timeout=20000 if proxy else 30000,
         )
-        # sessionid çerezini document.cookie ile ayarla (CDP validation'ı bypass eder)
         if self.session_cookie_value:
             await self._set_cookie_via_js()
+        self._proxy = proxy
         self._initialized = True
+
+    async def _ensure_initialized(self) -> None:
+        if self._initialized:
+            return
+        proxies = [p for p in await get_proxy_candidates() if p not in self._bad_proxies]
+        last = None
+        for proxy in proxies + [None]:
+            try:
+                await self._launch(proxy)
+                return
+            except Exception as exc:  # pragma: no cover - ağ hatası
+                last = exc
+                if proxy:
+                    self._bad_proxies.add(proxy)
+                    log.warning("proxy düştü, diğer denendi: %s", proxy.split("://")[-1].rsplit(":", 1)[0])
+                await self.close()
+        raise InstagramSessionError(f"başlatılamadı: {type(last).__name__}")
 
     async def _set_cookie_via_js(self) -> None:
         """document.cookie ile çerez ayarlar."""
@@ -108,45 +133,61 @@ class InstagramSession:
         if "headers" in kwargs:
             headers.update(kwargs.pop("headers"))
 
-        # Sayfa üzerinden fetch yap (tüm çerezler otomatik eklenir)
-        result = await self._page.evaluate(
-            """async ({method, url, headers}) => {
-                try {
-                    const resp = await fetch(url, {
-                        method: method,
-                        headers: headers,
-                        credentials: 'include',
-                        redirect: 'manual'
-                    });
-                    const text = await resp.text();
-                    const cookies = [];
-                    const setCookie = resp.headers.get('set-cookie') || '';
-                    for (const part of setCookie.split(',')) {
-                        if (part.trim().startsWith('sessionid=')) {
-                            cookies.push(part.trim().split('=', 1)[1]);
+        # 3 denemelik döngü: proxy hata verirse veya 400/429 dönerse sıradaki proxy denenecek
+        last_exc = None
+        for _ in range(3):
+            # Sayfa üzerinden fetch yap (tüm çerezler otomatik eklenir)
+            result = await self._page.evaluate(
+                """async ({method, url, headers}) => {
+                    try {
+                        const resp = await fetch(url, {
+                            method: method,
+                            headers: headers,
+                            credentials: 'include',
+                            redirect: 'manual'
+                        });
+                        const text = await resp.text();
+                        const cookies = [];
+                        const setCookie = resp.headers.get('set-cookie') || '';
+                        for (const part of setCookie.split(',')) {
+                            if (part.trim().startsWith('sessionid=')) {
+                                cookies.push(part.trim().split('=', 1)[1]);
+                            }
                         }
+                        return { ok: true, status: resp.status, text: text, cookies: cookies };
+                    } catch (e) {
+                        return { ok: false, error: String(e) };
                     }
-                    return { ok: true, status: resp.status, text: text, cookies: cookies };
-                } catch (e) {
-                    return { ok: false, error: String(e) };
-                }
-            }""",
-            {"method": method, "url": url, "headers": headers},
-        )
+                }""",
+                {"method": method, "url": url, "headers": headers},
+            )
 
-        if not result.get("ok"):
-            raise InstagramSessionError(result.get("error", "fetch failed"))
+            if not result.get("ok"):
+                last_exc = InstagramSessionError(result.get("error", "fetch failed"))
+                await self.close()
+                continue
 
-        # Basit bir response nesnesi oluştur (eski arayüzle uyumlu)
-        class _Resp:
-            def __init__(self, status, text):
-                self.status = status
-                self._text = text
-                self.headers = {}  # set-cookie zaten result üzerinden geliyor
+            status = result["status"]
+            if status in (400, 401, 403, 429) and self._proxy:
+                # Proxy ile bu yanıt geldi → proxy'yi kara listeye al, yeniden başlat
+                log.warning("HTTP %d ile karşılaşıldı, proxy değiştiriliyor", status)
+                if self._proxy:
+                    self._bad_proxies.add(self._proxy)
+                await self.close()
+                continue
 
-        resp = _Resp(result["status"], result["text"])
-        new_cookie = result["cookies"][0] if result["cookies"] else None
-        return resp, new_cookie
+            # Başarılı yanıt
+            class _Resp:
+                def __init__(self, stat, txt):
+                    self.status = stat
+                    self._text = txt
+                    self.headers = {}
+
+            resp = _Resp(status, result["text"])
+            new_cookie = result["cookies"][0] if result["cookies"] else None
+            return resp, new_cookie
+
+        raise last_exc or InstagramSessionError("tüm denemeler başarısız")
 
     async def get(self, url: str, **kwargs) -> Tuple[object, Optional[str]]:
         return await self._request("GET", url, **kwargs)
@@ -198,4 +239,9 @@ class InstagramSession:
                 await self._playwright.stop()
             except Exception:
                 pass
+        self._page = None
+        self._context = None
+        self._browser = None
+        self._playwright = None
+        self._proxy = None
         self._initialized = False

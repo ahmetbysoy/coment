@@ -55,23 +55,53 @@ jobs:
           python test_cookie_delivery.py || true
 
       - name: comentı çalıştır
+        id: run
+        continue-on-error: true
         env:
           INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
           GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_API_URL: ${{ github.api_url }}
+          USE_FREE_PROXY: "1"
+          PROXY_URL: ${{ secrets.PROXY_URL }}
         run: |
           python main.py
+
+      - name: Hata bildirimi (Telegram)
+        if: steps.run.outcome == 'failure'
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            curl -s "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              -d chat_id="${TG_CHAT_ID}" \
+              -d text="coment-monitor HATA: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null || true
+          fi
+
+      - name: Mobil özet
+        if: always()
+        run: |
+          {
+            echo "Durum: ${{ steps.run.outcome }}"
+            echo "Proxy: free (USE_FREE_PROXY=1)"
+            echo "Oturum: loglardan kontrol edin (validate_session sonucu)"
+            echo "Çalışma saati: $(date -u '+%Y-%m-%d %H:%M UTC')"
+            echo "Run ID: ${{ github.run_id }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: State ve database dosyalarını commit et
         if: success() || failure()
         run: |
           git config user.name "coment-bot"
           git config user.email "coment-bot@users.noreply.github.com"
-          git pull --rebase origin main || true
+          for i in 1 2 3; do
+            git pull --rebase origin main || true
+            git push && break || sleep 5
+          done
           git add database/ state.json history.json queue.json config/settings.json 2>/dev/null || true
           if ! git diff --cached --quiet; then
             git commit -m "chore(coment): update state and database files"
-            git push
+            for i in 1 2 3; do git push && break || sleep 5; done
           fi
