@@ -1,16 +1,17 @@
 """Instagram session — Playwright ile web arayüzü üzerinden sessionid çereziyle.
 
 - `INSTAGRAM_SESSION_COOKIE` ortam değişkeninden sessionid alınır.
-- Playwright APIRequestContext ile gerçek tarayıcı davranışını simüte eder.
+- Playwright sayfa üzerinden fetch ile gerçek tarayıcı davranışını simüte eder.
 - Çerez değeri asla loglanmaz.
 - Yanıtdan gelen yeni `Set-Cookie` başlıkları yakalanıp döndürülür (self-healing).
 """
 
 from __future__ import annotations
 
+import json
 from typing import Optional, Tuple
 
-from playwright.async_api import async_playwright, APIRequestContext
+from playwright.async_api import async_playwright
 
 from core.security import get_secret, SecretMask
 
@@ -27,7 +28,6 @@ class InstagramSession:
         self._browser = None
         self._context = None
         self._page = None
-        self._api_request: Optional[APIRequestContext] = None
         self._initialized = False
 
     @staticmethod
@@ -70,7 +70,6 @@ class InstagramSession:
         # sessionid çerezini document.cookie ile ayarla (CDP validation'ı bypass eder)
         if self.session_cookie_value:
             await self._set_cookie_via_js()
-        self._api_request = self._context.request
         self._initialized = True
 
     async def _set_cookie_via_js(self) -> None:
@@ -93,6 +92,7 @@ class InstagramSession:
             "Referer": "https://www.instagram.com/",
             "X-IG-App-ID": "936619743392459",
             "X-Requested-With": "XMLHttpRequest",
+            "Origin": "https://www.instagram.com",
         }
 
     async def _request(
@@ -102,30 +102,50 @@ class InstagramSession:
         **kwargs,
     ) -> Tuple[object, Optional[str]]:
         await self._ensure_initialized()
-        assert self._api_request is not None
+        assert self._page is not None
 
-        headers = dict(self._default_headers())
+        headers = self._default_headers()
         if "headers" in kwargs:
             headers.update(kwargs.pop("headers"))
 
-        if method.upper() == "GET":
-            resp = await self._api_request.get(url, headers=headers, **kwargs)
-        else:
-            resp = await self._api_request.post(url, headers=headers, **kwargs)
+        # Sayfa üzerinden fetch yap (tüm çerezler otomatik eklenir)
+        result = await self._page.evaluate(
+            """async ({method, url, headers}) => {
+                try {
+                    const resp = await fetch(url, {
+                        method: method,
+                        headers: headers,
+                        redirect: 'manual'
+                    });
+                    const text = await resp.text();
+                    const cookies = [];
+                    const setCookie = resp.headers.get('set-cookie') || '';
+                    for (const part of setCookie.split(',')) {
+                        if (part.trim().startsWith('sessionid=')) {
+                            cookies.push(part.trim().split('=', 1)[1]);
+                        }
+                    }
+                    return { ok: true, status: resp.status, text: text, cookies: cookies };
+                } catch (e) {
+                    return { ok: false, error: String(e) };
+                }
+            }""",
+            {"method": method, "url": url, "headers": headers},
+        )
 
-        new_cookie = self._extract_new_cookie(resp)
+        if not result.get("ok"):
+            raise InstagramSessionError(result.get("error", "fetch failed"))
+
+        # Basit bir response nesnesi oluştur (eski arayüzle uyumlu)
+        class _Resp:
+            def __init__(self, status, text):
+                self.status = status
+                self._text = text
+                self.headers = {}  # set-cookie zaten result üzerinden geliyor
+
+        resp = _Resp(result["status"], result["text"])
+        new_cookie = result["cookies"][0] if result["cookies"] else None
         return resp, new_cookie
-
-    @staticmethod
-    def _extract_new_cookie(resp) -> Optional[str]:
-        set_cookie = resp.headers.get("set-cookie") or resp.headers.get("Set-Cookie")
-        if not set_cookie:
-            return None
-        for part in set_cookie.split(";"):
-            part = part.strip()
-            if part.startswith("sessionid="):
-                return part.split("=", 1)[1]
-        return None
 
     async def get(self, url: str, **kwargs) -> Tuple[object, Optional[str]]:
         return await self._request("GET", url, **kwargs)
