@@ -50,30 +50,27 @@ class InstagramSession:
 
     async def _add_session_cookie(self) -> None:
         """Instagram sessionid çerezini context'e ekler. Farklı formatları dener."""
+        cookie_value = (self.session_cookie_value or "").strip()
         cookie_variants = [
-            # Tam format
+            # Minimal: domain + path (no url)
             {
                 "name": "sessionid",
-                "value": self.session_cookie_value,
-                "domain": "instagram.com",
+                "value": cookie_value,
+                "domain": ".instagram.com",
                 "path": "/",
-                "secure": True,
-                "httpOnly": True,
-                "sameSite": "Lax",
             },
-            # Minimal format
+            # Minimal: domain + path (no leading dot)
             {
                 "name": "sessionid",
-                "value": self.session_cookie_value,
+                "value": cookie_value,
                 "domain": "instagram.com",
                 "path": "/",
             },
-            # url ile (domain yerine)
+            # url only (no domain, no path)
             {
                 "name": "sessionid",
-                "value": self.session_cookie_value,
+                "value": cookie_value,
                 "url": "https://www.instagram.com",
-                "path": "/",
             },
         ]
         last_error = None
