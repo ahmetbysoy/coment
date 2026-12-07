@@ -1,0 +1,99 @@
+name: gemini-merhaba-test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  gemini-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Bağımlılıkları kur
+        run: |
+          pip install playwright
+          python -m playwright install chromium --with-deps
+
+      - name: Gemini'ye merhaba yaz
+        env:
+          GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
+        run: |
+          python3 - << 'PYEOF'
+import asyncio, json, os
+
+async def main():
+    from playwright.async_api import async_playwright
+    
+    cookie_str = os.environ.get("GEMINI_SESSION_COOKIE", "")
+    if not cookie_str:
+        print("HATA: GEMINI_SESSION_COOKIE bulunamadı")
+        exit(1)
+    
+    cookies_raw = json.loads(cookie_str)
+    print(f"Cookie sayısı: {len(cookies_raw)}")
+    
+    cookies = []
+    for c in cookies_raw:
+        cookie = {
+            "name": c["name"], "value": c["value"],
+            "domain": c["domain"], "path": c.get("path", "/"),
+            "secure": c.get("secure", False),
+            "httpOnly": c.get("httpOnly", False),
+            "sameSite": "None",
+        }
+        sam = c.get("sameSite")
+        if sam == "lax": cookie["sameSite"] = "Lax"
+        elif sam == "strict": cookie["sameSite"] = "Strict"
+        cookies.append(cookie)
+    
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        context = await browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+            locale="tr-TR"
+        )
+        await context.add_cookies(cookies)
+        page = await context.new_page()
+        
+        print("Gemini açılıyor...")
+        await page.goto("https://gemini.google.com/", wait_until="networkidle", timeout=30000)
+        await asyncio.sleep(3)
+        
+        input_box = await page.wait_for_selector(
+            "[aria-label='Gemini için bir istem girin']", timeout=15000
+        )
+        await input_box.click()
+        await page.keyboard.type("merhaba", delay=50)
+        await asyncio.sleep(1)
+        await page.keyboard.press("Enter")
+        
+        print("Cevap bekleniyor...")
+        await asyncio.sleep(12)
+        
+        response = await page.evaluate("""
+            () => {
+                const els = document.querySelectorAll('model-response');
+                if (els.length > 0) {
+                    return els[els.length - 1].innerText.trim();
+                }
+                return null;
+            }
+        """)
+        
+        print("=" * 50)
+        print("GEMİNİ CEVABI:")
+        print(response or "Cevap alınamadı")
+        print("=" * 50)
+        
+        await browser.close()
+
+asyncio.run(main())
+'PYEOF'
