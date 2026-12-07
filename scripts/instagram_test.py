@@ -1,73 +1,71 @@
 """
 Instagram session testi - HAR analizinden elde edilen gerçek headerlarla.
-
-Öğrenilen kritik bilgiler:
-- x-ig-app-id: 1217981644879628 (mobil web, eski 936619743392459 değil)
-- x-asbd-id: 359341
-- User-Agent: Android Chrome 158 Mobile
-- fb_dtsg ve lsd: sayfadan dinamik çekilmeli
-- Yorum endpoint: POST /api/graphql (doc_id: 29086430320952860)
+Kritik: page.request yerine page.evaluate/fetch kullanılıyor.
+Böylece istek gerçek tarayıcı bağlamında gidiyor, 429 bypass edilebiliyor.
 """
 import asyncio, json, os
 
 TARGET = "okadardedik"
-
-# HAR'dan öğrenilen gerçek değerler
 IG_APP_ID = "1217981644879628"
 ASBD_ID = "359341"
 USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
 
 
-async def get_dynamic_tokens(page) -> dict:
-    """Sayfadan fb_dtsg ve lsd tokenlarını dinamik olarak çeker."""
-    tokens = await page.evaluate("""
-        () => {
-            // fb_dtsg - window.__initialData veya meta tag içinde
-            let fb_dtsg = null;
-            let lsd = null;
-
-            // 1. window.__initialData'dan dene
+async def page_fetch(page, url: str, method: str = "GET", body: str = None, extra_headers: dict = None) -> dict:
+    """Sayfanın kendi fetch'i ile istek atar — gerçek tarayıcı bağlamı."""
+    result = await page.evaluate("""
+        async ({url, method, body, extraHeaders}) => {
             try {
-                const data = window.__initialData || window._initialData;
-                if (data) {
-                    const str = JSON.stringify(data);
-                    const dtsg = str.match(/"token":"([^"]+)"/);
-                    if (dtsg) fb_dtsg = dtsg[1];
-                }
-            } catch(e) {}
-
-            // 2. Script taglarından dene
-            if (!fb_dtsg) {
-                for (const script of document.querySelectorAll('script')) {
-                    const t = script.textContent || '';
-                    const m1 = t.match(/"dtsg":\s*\{"token":"([^"]+)"/);
-                    const m2 = t.match(/DTSGInitialData[^{]*\{[^}]*"token":"([^"]+)"/);
-                    const m3 = t.match(/"fb_dtsg":"([^"]+)"/);
-                    if (m1) { fb_dtsg = m1[1]; break; }
-                    if (m2) { fb_dtsg = m2[1]; break; }
-                    if (m3) { fb_dtsg = m3[1]; break; }
-                }
+                const opts = {
+                    method: method,
+                    headers: {
+                        'Accept': '*/*',
+                        'Accept-Language': 'tr-TR,tr;q=0.9',
+                        ...extraHeaders
+                    },
+                    credentials: 'include',
+                };
+                if (body) opts.body = body;
+                const resp = await fetch(url, opts);
+                let text = '';
+                try { text = await resp.text(); } catch(e) {}
+                return { status: resp.status, text: text, ok: true };
+            } catch(e) {
+                return { status: 0, text: '', ok: false, error: String(e) };
             }
+        }
+    """, {"url": url, "method": method, "body": body, "extraHeaders": extra_headers or {}})
+    return result
 
-            // 3. lsd - script taglarından
-            for (const script of document.querySelectorAll('script')) {
-                const t = script.textContent || '';
-                const m = t.match(/"LSD"[^{]*\{[^}]*"token":"([^"]+)"/);
-                const m2 = t.match(/"lsd":"([^"]{8,30})"/);
-                if (m) { lsd = m[1]; break; }
-                if (m2) { lsd = m2[1]; break; }
+
+async def get_tokens(page) -> dict:
+    return await page.evaluate("""
+        () => {
+            let fb_dtsg = null, lsd = null;
+            for (const s of document.querySelectorAll('script')) {
+                const t = s.textContent || '';
+                if (!fb_dtsg) {
+                    const m = t.match(/"dtsg":\\s*\\{"token":"([^"]+)"/)
+                           || t.match(/"fb_dtsg":"([^"]+)"/)
+                           || t.match(/DTSGInitialData[^"]*"token":"([^"]+)"/);
+                    if (m) fb_dtsg = m[1];
+                }
+                if (!lsd) {
+                    const m = t.match(/"LSD"[^{]*\\{[^}]*"token":"([^"]+)"/)
+                           || t.match(/"lsd":"([a-zA-Z0-9_\\-]{6,30})"/);
+                    if (m) lsd = m[1];
+                }
+                if (fb_dtsg && lsd) break;
             }
-
-            // 4. csrftoken cookie'den
             const csrf = document.cookie.split(';')
-                .map(c => c.trim())
-                .find(c => c.startsWith('csrftoken='));
-            const csrftoken = csrf ? csrf.split('=')[1] : null;
-
-            return { fb_dtsg, lsd, csrftoken };
+                .map(c => c.trim()).find(c => c.startsWith('csrftoken='));
+            return {
+                fb_dtsg,
+                lsd,
+                csrftoken: csrf ? csrf.split('=')[1] : null
+            };
         }
     """)
-    return tokens
 
 
 async def main():
@@ -80,15 +78,12 @@ async def main():
     cookies_raw = json.loads(cookie_str)
     print(f"Cookie sayisi: {len(cookies_raw)}")
 
-    # sessionid dogrula
     sessionid = next((c["value"] for c in cookies_raw if c["name"] == "sessionid"), None)
-    csrftoken = next((c["value"] for c in cookies_raw if c["name"] == "csrftoken"), None)
     ds_user_id = next((c["value"] for c in cookies_raw if c["name"] == "ds_user_id"), None)
     if not sessionid:
         print("HATA: sessionid bulunamadi"); exit(1)
-    print(f"sessionid: {sessionid[:20]}... (ds_user_id: {ds_user_id})")
+    print(f"sessionid: {sessionid[:20]}... | ds_user_id: {ds_user_id}")
 
-    # Playwright cookie formatina cevir
     cookies = []
     for c in cookies_raw:
         cookie = {
@@ -107,65 +102,76 @@ async def main():
         ctx = await browser.new_context(
             user_agent=USER_AGENT,
             locale="tr-TR",
-            viewport={"width": 390, "height": 844},  # mobile viewport
+            viewport={"width": 390, "height": 844},
         )
         await ctx.add_cookies(cookies)
         page = await ctx.new_page()
 
-        # --- ADIM 1: Ana sayfaya git, fb_dtsg/lsd çek ---
-        print("\n[1] Instagram ana sayfasi yukleniyor (fb_dtsg/lsd icin)...")
+        # --- ADIM 1: Ana sayfa yükle, tokenları çek ---
+        print("\n[1] instagram.com yukleniyor...")
         await page.goto("https://www.instagram.com/", wait_until="networkidle", timeout=30000)
-        await asyncio.sleep(3)
+        await asyncio.sleep(4)
+        print(f"URL: {page.url} | Title: {await page.title()}")
 
-        tokens = await get_dynamic_tokens(page)
+        tokens = await get_tokens(page)
         fb_dtsg = tokens.get("fb_dtsg")
         lsd = tokens.get("lsd")
-        csrf = tokens.get("csrftoken") or csrftoken
-        print(f"fb_dtsg: {'bulundu (' + fb_dtsg[:20] + '...)' if fb_dtsg else 'BULUNAMADI'}")
-        print(f"lsd    : {'bulundu (' + lsd + ')' if lsd else 'BULUNAMADI'}")
-        print(f"csrf   : {'bulundu' if csrf else 'BULUNAMADI'}")
+        csrf = tokens.get("csrftoken")
+        print(f"fb_dtsg : {'OK (' + fb_dtsg[:15] + '...)' if fb_dtsg else 'YOK'}")
+        print(f"lsd     : {'OK (' + lsd + ')' if lsd else 'YOK'}")
+        print(f"csrf    : {'OK' if csrf else 'YOK'}")
 
-        # --- ADIM 2: Session dogrula (HAR'dan ogrenilen gercek app-id ile) ---
-        print(f"\n[2] Session dogrulaniyor (app-id: {IG_APP_ID})...")
-        resp = await page.request.get(
-            f"https://www.instagram.com/api/v1/users/web_profile_info/?username=instagram",
-            headers={
+        # --- ADIM 2: Session dogrula (page.evaluate fetch ile) ---
+        print(f"\n[2] Session dogrulaniyor (page.evaluate/fetch)...")
+        r = await page_fetch(
+            page,
+            "https://www.instagram.com/api/v1/users/web_profile_info/?username=instagram",
+            extra_headers={
                 "X-IG-App-ID": IG_APP_ID,
                 "X-ASBD-ID": ASBD_ID,
                 "X-CSRFToken": csrf or "",
-                "Accept": "*/*",
                 "Referer": "https://www.instagram.com/",
             }
         )
-        print(f"Status: {resp.status}")
-        if resp.status == 200:
+        print(f"Status: {r['status']}")
+        if r['status'] == 200:
             print("Session GECERLI")
         else:
-            print(f"Session HATALI (HTTP {resp.status})")
-            await browser.close()
-            exit(1)
+            print(f"Session sorunlu (HTTP {r['status']})")
+            # 429 olsa bile devam et, profili dene
+            if r['status'] == 429:
+                print("Rate limit — 5sn bekleyip profil denemesi yapilacak...")
+                await asyncio.sleep(5)
 
-        # --- ADIM 3: Hedef profili cek ---
-        print(f"\n[3] Hedef profil: @{TARGET}")
-        resp2 = await page.request.get(
+        # --- ADIM 3: Hedef profil (profil sayfasına gidip fetch ile) ---
+        print(f"\n[3] @{TARGET} profil sayfasina gidiliyor...")
+        await page.goto(f"https://www.instagram.com/{TARGET}/", wait_until="networkidle", timeout=30000)
+        await asyncio.sleep(3)
+        print(f"URL: {page.url}")
+
+        # Tokenları güncelle (yeni sayfada değişebilir)
+        tokens2 = await get_tokens(page)
+        csrf2 = tokens2.get("csrftoken") or csrf
+        lsd2 = tokens2.get("lsd") or lsd
+
+        r2 = await page_fetch(
+            page,
             f"https://www.instagram.com/api/v1/users/web_profile_info/?username={TARGET}",
-            headers={
+            extra_headers={
                 "X-IG-App-ID": IG_APP_ID,
                 "X-ASBD-ID": ASBD_ID,
-                "X-CSRFToken": csrf or "",
-                "Accept": "*/*",
+                "X-CSRFToken": csrf2 or "",
                 "Referer": f"https://www.instagram.com/{TARGET}/",
             }
         )
-        print(f"Profil status: {resp2.status}")
+        print(f"Profil status: {r2['status']}")
 
-        if resp2.status == 200:
-            data = await resp2.json()
+        if r2['status'] == 200:
+            data = json.loads(r2['text'])
             user = data.get("data", {}).get("user", {})
             print(f"Kullanici : @{user.get('username')} ({user.get('full_name')})")
             print(f"Takipci   : {user.get('edge_followed_by', {}).get('count', '?')}")
             print(f"Gonderi   : {user.get('edge_owner_to_timeline_media', {}).get('count', '?')}")
-
             edges = user.get("edge_owner_to_timeline_media", {}).get("edges", [])
             if edges:
                 node = edges[0]["node"]
@@ -177,7 +183,22 @@ async def main():
                 print(f"media_id  : {media_id}")
                 print(f"Aciklama  : {caption}")
         else:
-            print(f"Profil cekilemedi (HTTP {resp2.status})")
+            # Sayfadan görsel veri çekmeye çalış
+            print("API cevap vermedi, sayfadan veri okunuyor...")
+            page_data = await page.evaluate("""
+                () => {
+                    const title = document.title;
+                    const metas = {};
+                    document.querySelectorAll('meta').forEach(m => {
+                        if (m.name && m.content) metas[m.name] = m.content;
+                    });
+                    return { title, metas };
+                }
+            """)
+            print(f"Sayfa basligi: {page_data.get('title')}")
+            desc = page_data.get('metas', {}).get('description', '')
+            if desc:
+                print(f"Aciklama: {desc[:200]}")
 
         await browser.close()
         print("\n[TAMAMLANDI]")
