@@ -6,7 +6,7 @@ on:
 jobs:
   gemini-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -19,12 +19,18 @@ jobs:
           pip install playwright
           python -m playwright install chromium --with-deps
 
-      - name: Gemini test
+      - name: Gemini baglanti testi
         env:
           GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
         run: python scripts/gemini_hello.py
 
-      - name: Instagram session test
+      - name: Instagram session testi
         env:
           INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
         run: python scripts/instagram_test.py
+
+      - name: Tam entegrasyon (Instagram + Gemini dry_run)
+        env:
+          INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
+          GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
+        run: python scripts/full_integration_test.py
