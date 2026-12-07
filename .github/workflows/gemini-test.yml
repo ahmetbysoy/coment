@@ -6,7 +6,7 @@ on:
 jobs:
   gemini-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -23,3 +23,8 @@ jobs:
         env:
           GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
         run: python scripts/gemini_hello.py
+
+      - name: Instagram session test
+        env:
+          INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
+        run: python scripts/instagram_test.py
