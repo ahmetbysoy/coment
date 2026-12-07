@@ -1,5 +1,5 @@
 
-import asyncio, json, os, base64
+import asyncio, json, os
 
 async def main():
     from playwright.async_api import async_playwright
@@ -36,68 +36,77 @@ async def main():
         print("Gemini aciliyor...")
         await page.goto("https://gemini.google.com/", wait_until="networkidle", timeout=30000)
         await asyncio.sleep(4)
-        print(f"URL: {page.url}")
-        print(f"Title: {await page.title()}")
 
-        # Sayfadaki tüm contenteditable/textarea elementleri bul
-        inputs = await page.evaluate("""
-            () => {
-                const els = [];
-                document.querySelectorAll('[contenteditable], textarea, input').forEach(el => {
-                    els.push({
-                        tag: el.tagName,
-                        ce: el.contentEditable,
-                        label: el.getAttribute('aria-label') || '',
-                        cls: el.className.substring(0, 60),
-                        placeholder: el.getAttribute('placeholder') || ''
-                    });
-                });
-                return els;
-            }
-        """)
-        print(f"Bulunan inputlar ({len(inputs)}):")
-        for inp in inputs:
-            print(f"  {inp}")
-
-        # Input bul - önce aria-label ile dene (her dil için)
+        # Input bul
         box = None
-        selectors = [
-            "[contenteditable='true'].ql-editor",
-            "[aria-label*='istem']",
-            "[aria-label*='prompt']",
-            "[aria-label*='Enter']",
-            "[aria-label*='Gemini']",
-            ".ql-editor",
-            "[contenteditable='true']",
-        ]
-        for sel in selectors:
-            try:
-                el = await page.query_selector(sel)
-                if el and await el.is_visible():
-                    print(f"Input bulundu: {sel}")
-                    box = el
-                    break
-            except:
-                pass
+        for sel in ["[contenteditable='true'].ql-editor", "[aria-label*='istem']", ".ql-editor", "[contenteditable='true']"]:
+            el = await page.query_selector(sel)
+            if el and await el.is_visible():
+                box = el
+                break
 
         if not box:
-            print("Input bulunamadi!")
-            sc = await page.screenshot()
-            print(f"Screenshot (base64 ilk 100): {base64.b64encode(sc).decode()[:100]}")
-            await browser.close()
-            exit(1)
+            print("HATA: Input bulunamadi"); exit(1)
 
         await box.click()
-        await asyncio.sleep(0.5)
         await page.keyboard.type("merhaba", delay=50)
         await asyncio.sleep(1)
         await page.keyboard.press("Enter")
-        print("Mesaj gonderildi, cevap bekleniyor (12sn)...")
-        await asyncio.sleep(12)
+        print("Mesaj gonderildi, cevap bekleniyor...")
 
-        response = await page.evaluate(
-            "() => { const els = document.querySelectorAll('model-response'); return els.length ? els[els.length-1].innerText.trim() : null; }"
-        )
+        # Cevap gelene kadar bekle (max 30 sn)
+        for attempt in range(15):
+            await asyncio.sleep(2)
+            done = await page.evaluate("""
+                () => {
+                    // loading/spinner var mi kontrol et
+                    const loading = document.querySelector('.loading-indicator, [aria-label*="loading"], .thinking');
+                    if (loading) return false;
+                    // en az bir model-response var mi
+                    const els = document.querySelectorAll('model-response');
+                    if (!els.length) return false;
+                    const last = els[els.length - 1];
+                    const text = last.innerText.trim();
+                    return text.length > 10;
+                }
+            """)
+            if done:
+                print(f"Cevap {(attempt+1)*2} saniyede geldi")
+                break
+
+        # Cevabi cek - birden fazla selector dene
+        response = await page.evaluate("""
+            () => {
+                // 1. model-response icindeki markdown/paragraf
+                const responses = document.querySelectorAll('model-response');
+                if (responses.length) {
+                    const last = responses[responses.length - 1];
+                    // .response-content, p, .markdown varsa onlari al
+                    const content = last.querySelector('.response-content, .markdown, p');
+                    if (content && content.innerText.trim().length > 5) {
+                        return content.innerText.trim();
+                    }
+                    // yoksa direkt innerText
+                    const text = last.innerText.trim();
+                    if (text.length > 5) return text;
+                }
+
+                // 2. message-content
+                const msgs = document.querySelectorAll('message-content');
+                if (msgs.length) {
+                    const last = msgs[msgs.length - 1];
+                    return last.innerText.trim();
+                }
+
+                // 3. .response-container
+                const containers = document.querySelectorAll('.response-container');
+                if (containers.length) {
+                    return containers[containers.length - 1].innerText.trim();
+                }
+
+                return null;
+            }
+        """)
 
         print("=" * 50)
         print("GEMINİ CEVABI:")
