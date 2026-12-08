@@ -1,7 +1,12 @@
-"""Yorumu Instagram'a post eder (web arayüzü üzerinden) ve kuyruk/hata yönetimini üstlenir."""
+"""Yorumu Instagram'a GraphQL mutation ile post eder.
 
+HAR analizinden öğrenilen (2026-12-08):
+- Endpoint: POST https://www.instagram.com/api/graphql
+- doc_id: 29086430320952860
+- x-fb-friendly-name: PolarisPostCommentInputRevampedMutation
+- fb_dtsg ve lsd tokenları session'dan alınır
+"""
 from __future__ import annotations
-
 from core.instagram_session import InstagramSession
 
 
@@ -21,33 +26,52 @@ class CommentManager:
 
     async def post_comment(
         self,
-        post_id: str,
+        media_id: str,
         shortcode: str,
         comment: str,
     ) -> tuple[bool, str]:
-        """Yorumu post eder. Dry-run modunda sadece simüle eder."""
+        """Yorumu Instagram'a atar.
+
+        publishing_enabled=False ise dry_run yapar (atış yok, sadece log).
+        publishing_enabled=True ise HAR'dan öğrenilen GraphQL mutation'ı kullanır.
+        """
         if self.actions_this_run >= self.max_actions_per_run:
-            return False, "günlük işlem limitine ulaşıldı"
+            return False, "işlem limitine ulaşıldı"
 
         if not self.publishing_enabled:
             self.actions_this_run += 1
-            return True, f"dry_run: yorum gönderilemedi (post {post_id}): {comment}"
+            return True, f"dry_run: '{comment[:50]}' (media_id={media_id})"
 
-        try:
-            resp, new_cookie = await self.session.post(
-                f"https://www.instagram.com/api/v1/web/comments/{shortcode}/add/",
-                data={"comment_text": comment},
-            )
-            if new_cookie:
-                self.session.session_cookie_value = new_cookie
+        for attempt in range(self.max_retries + 1):
+            try:
+                resp, _ = await self.session.post_comment(
+                    media_id=media_id,
+                    comment_text=comment,
+                )
+                status = resp.status if hasattr(resp, "status") else getattr(resp, "status_code", 0)
 
-            if resp.status_code in (200, 201):
-                self.actions_this_run += 1
-                return True, f"yorum başarıyla gönderildi (post {post_id})"
-            if resp.status_code in (401, 403):
-                return False, f"oturum geçersiz ({resp.status_code})"
-            if resp.status_code == 429:
-                return False, "rate limit (429)"
-            return False, f"beklenmeyen yanıt: {resp.status_code}"
-        except Exception as exc:
-            return False, f"ağ hatası: {exc}"
+                if status in (200, 201):
+                    self.actions_this_run += 1
+                    return True, f"yorum atıldı (media_id={media_id})"
+
+                if status in (401, 403):
+                    return False, f"oturum geçersiz ({status})"
+
+                if status == 429:
+                    return False, "rate limit (429) — sonraki run'a bırak"
+
+                if attempt < self.max_retries:
+                    import asyncio
+                    await asyncio.sleep(10 * (attempt + 1))
+                    continue
+
+                return False, f"beklenmeyen yanıt: {status}"
+
+            except Exception as exc:
+                if attempt < self.max_retries:
+                    import asyncio
+                    await asyncio.sleep(10 * (attempt + 1))
+                    continue
+                return False, f"hata: {exc}"
+
+        return False, "tüm denemeler başarısız"
