@@ -10,10 +10,6 @@ htmlcov/
 .env
 .env.*
 !.env.example
-# settings.json production'da repoda tutulur (secret değer içermez)
-# config/settings.json
-# database/ state dosyaları workflow tarafından commit edilir
-# database/state.json
 logs/
 *.log
 .DS_Store
