@@ -567,12 +567,17 @@ async def run_once() -> int:
             await ig_br.close()
             return 1
 
-        await ig_page.goto(
-            f"https://www.instagram.com/{target}/",
-            wait_until="networkidle", timeout=30000
-        )
+        profil_url = f"https://www.instagram.com/{target}/"
+        await ig_page.goto(profil_url, wait_until="networkidle", timeout=30000)
         await asyncio.sleep(3)
-        print(f"[Instagram] Profil: {await ig_page.title()}")
+        actual_url = ig_page.url
+        actual_title = await ig_page.title()
+        print(f"[Instagram] Profil URL  : {actual_url}")
+        print(f"[Instagram] Profil title: {actual_title}")
+        if "login" in actual_url.lower():
+            print("coment: Profil sayfasi - login'e yonlendi, cookie gecersiz", file=sys.stderr)
+            await ig_br.close()
+            return 1
 
         item = await _find_latest_post(ig_page)
         if not item:
