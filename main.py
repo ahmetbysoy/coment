@@ -199,7 +199,24 @@ async def _get_post_data(page, item: dict) -> dict:
 
 
 async def _post_comment_graphql(page, media_id: str, comment: str, tokens: dict) -> dict:
-    """HAR'dan öğrenilen GraphQL mutation ile yorum atar."""
+    """HAR'dan öğrenilen GraphQL mutation ile yorum atar.
+
+    Dönüş değeri:
+        {
+            "ok":        bool,   # True = yorum gerçekten oluştu
+            "comment_id": str,   # Instagram'ın atadığı yorum pk
+            "error":     str,    # hata mesajı (ok=False durumunda)
+            "http":      int,    # ham HTTP durum kodu
+            "raw":       str,    # ham yanıt gövdesi (debug için)
+        }
+
+    Neden HTTP 200 yeterli değil:
+        GraphQL her zaman HTTP 200 döner.
+        Gerçek sonuç yanıt gövdesindedir:
+          Başarı → data.xig_comment_create.__typename ==
+                   "XIGCommentCreateMutationSuccessResponse"
+          Hata   → errors[] alanı dolu veya __typename farklı
+    """
     variables = {
         "data": {"comment_text": comment, "media_id": media_id},
         "root_connections": [
@@ -215,7 +232,7 @@ async def _post_comment_graphql(page, media_id: str, comment: str, tokens: dict)
         "variables": json.dumps(variables),
         "doc_id":  COMMENT_DOC_ID,
     })
-    return await page.evaluate("""
+    raw = await page.evaluate("""
         ({url, body, headers}) => new Promise(resolve => {
             const xhr = new XMLHttpRequest();
             xhr.open('POST', url, true);
@@ -240,6 +257,55 @@ async def _post_comment_graphql(page, media_id: str, comment: str, tokens: dict)
             "Origin":              "https://www.instagram.com",
         },
     })
+
+    http_status = raw.get("status", 0)
+    body_text   = raw.get("text", "")
+
+    # HTTP katmanı başarısız
+    if http_status == 0:
+        return {"ok": False, "comment_id": None,
+                "error": raw.get("error", "XHR hatası"), "http": 0, "raw": ""}
+
+    if http_status == 429:
+        return {"ok": False, "comment_id": None,
+                "error": "rate limit (429)", "http": 429, "raw": body_text}
+
+    if http_status in (401, 403):
+        return {"ok": False, "comment_id": None,
+                "error": f"yetki hatası ({http_status})", "http": http_status, "raw": body_text}
+
+    # GraphQL gövdesini parse et
+    try:
+        resp_json = json.loads(body_text)
+    except Exception:
+        return {"ok": False, "comment_id": None,
+                "error": f"JSON parse hatası (HTTP {http_status})",
+                "http": http_status, "raw": body_text[:200]}
+
+    # Hata alanı dolu mu?
+    errors = resp_json.get("errors") or []
+    if errors:
+        first = errors[0]
+        msg   = first.get("message", "bilinmeyen GraphQL hatası")
+        code  = first.get("code", "")
+        return {"ok": False, "comment_id": None,
+                "error": f"GraphQL hatası {code}: {msg}",
+                "http": http_status, "raw": body_text[:200]}
+
+    # Başarı tipi kontrolü
+    mutation = (resp_json.get("data") or {}).get("xig_comment_create") or {}
+    typename = mutation.get("__typename", "")
+    comment_node = mutation.get("comment") or {}
+    comment_id   = comment_node.get("pk") or comment_node.get("id")
+
+    if typename == "XIGCommentCreateMutationSuccessResponse" and comment_id:
+        return {"ok": True, "comment_id": comment_id,
+                "error": None, "http": http_status, "raw": ""}
+
+    # Veri var ama beklenen yapıda değil
+    return {"ok": False, "comment_id": None,
+            "error": f"beklenmedik GraphQL yanıtı (__typename={typename!r})",
+            "http": http_status, "raw": body_text[:200]}
 
 
 async def _gemini_generate(gem_page, caption: str) -> Optional[str]:
@@ -443,38 +509,29 @@ async def run_once() -> int:
         if publishing and actions_done < max_actions:
             print("\n[Instagram] Yorum gönderiliyor...")
             result = await _post_comment_graphql(ig_page, media_id, yorum, tokens)
-            status = result.get("status", 0)
 
-            if status == 200:
-                print(f"[Instagram] ✅ Yorum atıldı! (HTTP 200)")
-                _mark_processed(state, code)
-                _log_run(state, {
-                    "at": datetime.now(timezone.utc).isoformat(),
-                    "code": code, "link": link,
-                    "comment": yorum, "status": "done"
-                })
-                actions_done += 1
-            elif status == 429:
-                print("[Instagram] ⚠️  Rate limit (429) — sonraki run'a bırakıldı")
-                _log_run(state, {
-                    "at": datetime.now(timezone.utc).isoformat(),
-                    "code": code, "step": "post_comment",
-                    "status": "rate_limit"
-                })
-            else:
-                print(f"[Instagram] ❌ Hata HTTP {status}: {result.get('text','')[:200]}")
-                _log_run(state, {
-                    "at": datetime.now(timezone.utc).isoformat(),
-                    "code": code, "step": "post_comment",
-                    "status": "failed", "http": status
-                })
-        else:
-            print(f"\n[DRY RUN] Yorum atılmadı (publishing_enabled={publishing})")
-            print(f"[DRY RUN] Üretilen yorum: {yorum}")
+        if result["ok"]:
+            print(f"[Instagram] ✅ Yorum atıldı! (comment_id={result['comment_id']})")
+            _mark_processed(state, code)
             _log_run(state, {
                 "at": datetime.now(timezone.utc).isoformat(),
                 "code": code, "link": link,
-                "comment": yorum, "status": "dry_run"
+                "comment": yorum, "comment_id": result["comment_id"],
+                "status": "done"
+            })
+            actions_done += 1
+        elif "rate_limit" in result["error"] or "429" in result["error"]:
+            print(f"[Instagram] ⚠️  Rate limit — sonraki run'a bırakıldı")
+            _log_run(state, {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "code": code, "step": "post_comment", "status": "rate_limit"
+            })
+        else:
+            print(f"[Instagram] ❌ {result['error']}")
+            _log_run(state, {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "code": code, "step": "post_comment",
+                "status": "failed", "error": result["error"]
             })
 
         await ig_br.close()
