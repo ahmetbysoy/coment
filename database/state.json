@@ -1,12 +1,4 @@
 {
   "processed": [],
-  "runs": [
-    {
-      "at": "2026-12-08T11:29:46.014474+00:00",
-      "code": "DWBVYaQjAz8",
-      "step": "post_comment",
-      "status": "failed",
-      "error": "GraphQL hatası 4928003: A server error field_exception occured. Check server logs for details."
-    }
-  ]
+  "runs": []
 }
