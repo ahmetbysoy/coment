@@ -1,3 +1,5 @@
+# Geliştirme ve test workflow'u
+# Gemini + Instagram entegrasyonunu manuel test eder
 name: gemini-merhaba-test
 
 on:
@@ -29,7 +31,7 @@ jobs:
           INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
         run: python scripts/instagram_test.py
 
-      - name: Tam entegrasyon (Instagram + Gemini dry_run)
+      - name: Tam entegrasyon (Instagram + Gemini + Yorum)
         env:
           INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
           GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
