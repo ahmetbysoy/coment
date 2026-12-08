@@ -26,6 +26,9 @@ jobs:
           GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
         run: python scripts/gemini_hello.py
 
+      - name: GraphQL dogrulama testi
+        run: python scripts/test_graphql_validation.py
+
       - name: Instagram session testi
         env:
           INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
