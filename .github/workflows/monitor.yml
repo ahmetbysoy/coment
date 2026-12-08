@@ -3,7 +3,7 @@ name: coment-monitor
 on:
   schedule:
     - cron: '0 */2 * * *'   # her 2 saatte bir
-  workflow_dispatch:          # manuel tetikleme
+  workflow_dispatch:
 
 concurrency:
   group: coment-monitor
@@ -39,12 +39,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         run: python main.py
 
-      - name: State ve database commit et
+      - name: State commit et
         if: always()
         run: |
           git config user.name "coment-bot"
           git config user.email "coment-bot@users.noreply.github.com"
           git pull --rebase origin main || true
-          git add database/ || true
+          mkdir -p database
+          git add database/
+          git status --short
           git diff --staged --quiet || git commit -m "chore: state guncelle [skip ci]"
           git push origin main || true
