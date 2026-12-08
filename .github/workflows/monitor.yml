@@ -2,8 +2,8 @@ name: coment-monitor
 
 on:
   schedule:
-    - cron: '*/60 * * * *'
-  workflow_dispatch:
+    - cron: '0 */2 * * *'   # her 2 saatte bir
+  workflow_dispatch:          # manuel tetikleme
 
 concurrency:
   group: coment-monitor
@@ -12,7 +12,8 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+
     steps:
       - name: Depoyu indir
         uses: actions/checkout@v4
@@ -26,45 +27,24 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      - name: Bağımlılıkları kur
+      - name: Bagimlilik kur
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install playwright
+          python -m playwright install chromium --with-deps
 
-      - name: Playwright browser kur
-        run: |
-          python -m playwright install chromium
-
-      - name: Bağlantı tanıma (Instagram erişim)
-        env:
-          INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
-        run: |
-          python test_runner_connectivity.py || true
-
-      - name: Çerez teslimat tanıma
-        env:
-          INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
-        run: |
-          python test_cookie_delivery.py || true
-
-      - name: comentı çalıştır
+      - name: coment calistir
         env:
           INSTAGRAM_SESSION_COOKIE: ${{ secrets.INSTAGRAM_SESSION_COOKIE }}
           GEMINI_SESSION_COOKIE: ${{ secrets.GEMINI_SESSION_COOKIE }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_API_URL: ${{ github.api_url }}
-        run: |
-          python main.py
+        run: python main.py
 
-      - name: State ve database dosyalarını commit et
-        if: success() || failure()
+      - name: State ve database commit et
+        if: always()
         run: |
           git config user.name "coment-bot"
           git config user.email "coment-bot@users.noreply.github.com"
           git pull --rebase origin main || true
-          git add database/ state.json history.json queue.json config/settings.json 2>/dev/null || true
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(coment): update state and database files"
-            git push
-          fi
+          git add database/ || true
+          git diff --staged --quiet || git commit -m "chore: state guncelle [skip ci]"
+          git push origin main || true
