@@ -1,239 +1,486 @@
 """coment — tam otonom Instagram + Gemini yorum otomasyonu.
 
-Akış:
-  ayar yükle → Instagram oturum doğrula → yeni gönderi tara → Gemini analiz →
-  yorum üret → doğrula → post et → state kaydet → secret'ı self-heal et.
-"""
+Çalışma akışı:
+  ayar yükle → Instagram oturumu kur → profil tara → yeni gönderi bul
+  → Gemini yorum üret → doğrula → yorum at → state kaydet
 
+Cookie yükleme (kanıtlanan yöntem):
+  1. Playwright ile instagram.com'a git
+  2. addCookies ile çerezleri yükle
+  3. Reload — artık oturum açık
+"""
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 
-from core.config import ConfigError, Settings, load_settings, validate_settings
-from core.comment_generator import CommentGenerator
-from core.comment_manager import CommentManager
-from core.comment_validator import CommentValidator
-from core.content_analyzer import ContentAnalyzer
-from core.gemini_session import GeminiSession, GeminiSessionError
-from core.instagram_monitor import InstagramMonitor
-from core.instagram_session import InstagramSession, InstagramSessionError
-from core.secret_manager import SecretManager
-from core.state_manager import StateManager
-
-
-def _previous_comments(history: Dict[str, Any]) -> List[str]:
-    out: List[str] = []
-    for run in history.get("runs", []):
-        if run.get("comment"):
-            out.append(run["comment"])
-    return out
+# ── Sabitler (HAR analizinden) ──────────────────────────────
+IG_UA = (
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
+)
+GEMINI_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+)
+IG_APP_ID = "1217981644879628"
+ASBD_ID   = "359341"
+COMMENT_DOC_ID = "29086430320952860"
 
 
-async def run_once() -> int:
-    # 1. Ayarları yükle ve doğrula
-    raw = load_settings()
-    errors = validate_settings(raw)
-    if errors:
-        print("coment: yapılandırma hataları:", file=sys.stderr)
-        for err in errors:
-            print(f"  - {err}", file=sys.stderr)
-        return 1
+# ════════════════════════════════════════════════════════════
+# Yardımcı fonksiyonlar
+# ════════════════════════════════════════════════════════════
 
-    settings = Settings(raw)
-
-    target_username = settings.get("monitor.target_username", "").strip()
-    if not target_username:
-        print(
-            "coment: monitor.target_username boş; config/settings.json'da hedef hesap girin.",
-            file=sys.stderr,
-        )
-        return 1
-
-    mode = settings.get("execution.mode", "dry_run")
-    publishing = settings.get("execution.publishing_enabled", False)
-    max_actions = settings.get("execution.max_actions_per_run", 1)
-    max_retries = settings.get("execution.max_retries", 2)
-    max_posts = settings.get("monitor.max_posts_per_run", 5)
-    min_chars = settings.get("comment.min_characters", 20)
-    max_chars = settings.get("comment.max_characters", 180)
-    avoid_repeat = settings.get("comment.avoid_repeated_comments", True)
-    similarity = settings.get("comment.similarity_threshold", 0.88)
-    gemini_model = settings.get("gemini.model", "gemini-2.5-flash")
-    gemini_timeout = settings.get("gemini.timeout_seconds", 45)
-
-    print(
-        f"coment başlatılıyor | mod={mode} | hedef={target_username} | yayın={publishing}"
-    )
-
-    state_mgr = StateManager()
-    history = state_mgr.load_history()
-    queue = state_mgr.load_queue()
-
-    # 2. Instagram oturumu (instagrapi ile)
-    ig_session = InstagramSession()
-    ok, reason = await ig_session.validate_session()
-    if not ok:
-        print(f"coment: Instagram oturumu geçerli değil: {reason}")
-        entry = {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "step": "instagram_session",
-            "status": "failed",
-            "reason": reason,
+def _parse_cookies(raw_str: str) -> list:
+    cookies_raw = json.loads(raw_str)
+    result = []
+    for c in cookies_raw:
+        ck = {
+            "name": c["name"], "value": c["value"],
+            "domain": c["domain"], "path": c.get("path", "/"),
+            "secure": c.get("secure", False),
+            "httpOnly": c.get("httpOnly", False),
+            "sameSite": "None",
         }
-        state_mgr.append_history(entry)
-        await ig_session.close()
-        return 1
-    print("coment: Instagram oturumu geçerli")
+        s = c.get("sameSite")
+        if s == "lax":    ck["sameSite"] = "Lax"
+        elif s == "strict": ck["sameSite"] = "Strict"
+        result.append(ck)
+    return result
 
-    # Self-healing için yeni çerez takibi
-    healed_cookies: Dict[str, str] = {}
 
-    # 3. Yeni gönderileri tara
-    monitor = InstagramMonitor(ig_session)
-    posts = await monitor.get_recent_posts(target_username, max_posts=max_posts)
-    print(f"coment: {len(posts)} gönderi bulundu")
-
-    if not posts:
-        print("coment: yeni gönderi yok")
-        await ig_session.close()
-        return 0
-
-    # 4. Gemini oturumu
-    gemini = GeminiSession(model=gemini_model)
-    generator = CommentGenerator()
-    validator = CommentValidator(
-        min_characters=min_chars,
-        max_characters=max_chars,
-        avoid_repeated_comments=avoid_repeat,
-        similarity_threshold=similarity,
+async def _setup_instagram(pw, cookies: list):
+    """Kanıtlanan yöntem: önce git, sonra cookie ekle, sonra reload."""
+    browser = await pw.chromium.launch(headless=True)
+    ctx = await browser.new_context(
+        user_agent=IG_UA, locale="tr-TR",
+        viewport={"width": 390, "height": 844},
     )
-    manager = CommentManager(
-        session=ig_session,
-        publishing_enabled=publishing,
-        max_actions_per_run=max_actions,
-        max_retries=max_retries,
+    page = await ctx.new_page()
+    await page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=20000)
+    await asyncio.sleep(1)
+    await ctx.add_cookies(cookies)
+    await page.reload(wait_until="networkidle", timeout=30000)
+    await asyncio.sleep(3)
+    return browser, ctx, page
+
+
+async def _dismiss_popups(page) -> None:
+    for sel in [
+        "button:has-text('Şimdi değil')", "button:has-text('Not Now')",
+        "[aria-label='Kapat']", "[aria-label='Close']",
+        "div[role='dialog'] button:last-child",
+    ]:
+        try:
+            btn = await page.query_selector(sel)
+            if btn and await btn.is_visible():
+                await btn.click()
+                await asyncio.sleep(0.8)
+        except Exception:
+            pass
+
+
+async def _get_tokens(page) -> dict:
+    return await page.evaluate("""
+        () => {
+            let fb_dtsg = null, lsd = null;
+            for (const s of document.querySelectorAll('script')) {
+                const t = s.textContent || '';
+                if (!fb_dtsg) {
+                    const m = t.match(/"dtsg":\\s*\\{"token":"([^"]+)"/)
+                           || t.match(/"fb_dtsg":"([^"]+)"/)
+                           || t.match(/DTSGInitialData[^"]*"token":"([^"]+)"/);
+                    if (m) fb_dtsg = m[1];
+                }
+                if (!lsd) {
+                    const m = t.match(/"LSD"[^{]*\\{[^}]*"token":"([^"]+)"/)
+                           || t.match(/"lsd":"([a-zA-Z0-9_\\-]{6,30})"/);
+                    if (m) lsd = m[1];
+                }
+                if (fb_dtsg && lsd) break;
+            }
+            const csrf = document.cookie.split(';')
+                .map(c => c.trim()).find(c => c.startsWith('csrftoken='));
+            const ds = document.cookie.split(';')
+                .map(c => c.trim()).find(c => c.startsWith('ds_user_id='));
+            return {
+                fb_dtsg, lsd,
+                csrftoken:  csrf ? csrf.split('=')[1] : null,
+                ds_user_id: ds   ? ds.split('=')[1]   : null,
+            };
+        }
+    """)
+
+
+async def _find_latest_post(page) -> Optional[dict]:
+    """Profil sayfasında scroll yaparak ilk gönderi/reel shortcode'unu bulur."""
+    await _dismiss_popups(page)
+    for _ in range(8):
+        await page.evaluate("window.scrollBy(0, 400)")
+        await asyncio.sleep(0.6)
+
+    result = await page.evaluate("""
+        () => {
+            const seen = new Set(), posts = [];
+            [['a[href*="/p/"]',    /\\/p\\/([A-Za-z0-9_-]{10,})\\//, 'post'],
+             ['a[href*="/reel/"]', /\\/reel\\/([A-Za-z0-9_-]{8,})\\//, 'reel']]
+            .forEach(([sel, re, type]) => {
+                document.querySelectorAll(sel).forEach(a => {
+                    const m = a.href.match(re);
+                    if (m && !seen.has(m[1])) {
+                        seen.add(m[1]);
+                        posts.push({type, code: m[1]});
+                    }
+                });
+            });
+            return posts;
+        }
+    """)
+    if result:
+        return result[0]
+
+    html = await page.content()
+    for pat, ptype in [(r'href="/p/([A-Za-z0-9_-]{10,})/', 'post'),
+                       (r'href="/reel/([A-Za-z0-9_-]{8,})/', 'reel')]:
+        m = re.findall(pat, html)
+        if m:
+            return {"type": ptype, "code": m[0]}
+    return None
+
+
+async def _get_post_data(page, item: dict) -> dict:
+    """Gönderi/reel sayfasına git; media_id, caption ve tokens döndür."""
+    url = "https://www.instagram.com/{}/{}/".format(
+        "p" if item["type"] == "post" else "reel", item["code"]
     )
-    analyzer = ContentAnalyzer()
+    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(3)
+    await _dismiss_popups(page)
 
-    prev_comments = _previous_comments(history)
-    processed_count = 0
+    data = await page.evaluate("""
+        () => {
+            let media_id = null, caption = '';
+            for (const s of document.querySelectorAll('script')) {
+                const t = s.textContent || '';
+                const m1 = t.match(/"media_id":"(\\d+)"/);
+                const m2 = t.match(/"pk":"(\\d{10,})"/);
+                if (m1 && !media_id) media_id = m1[1];
+                else if (m2 && !media_id) media_id = m2[1];
+            }
+            const og = document.querySelector('meta[property="og:description"]');
+            if (og && og.content) caption = og.content;
+            if (!caption) {
+                const h1 = document.querySelector('h1');
+                if (h1) caption = h1.textContent.trim();
+            }
+            if (!caption) {
+                for (const el of document.querySelectorAll('div[dir="auto"]')) {
+                    const t = el.textContent.trim();
+                    if (t.length > 20 && t.length < 500) { caption = t; break; }
+                }
+            }
+            return {media_id, caption};
+        }
+    """)
+    tokens = await _get_tokens(page)
+    return {
+        "media_id": data.get("media_id"),
+        "caption":  data.get("caption", ""),
+        "tokens":   tokens,
+        "url":      url,
+    }
 
-    for post in posts:
-        if processed_count >= max_actions and publishing:
+
+async def _post_comment_graphql(page, media_id: str, comment: str, tokens: dict) -> dict:
+    """HAR'dan öğrenilen GraphQL mutation ile yorum atar."""
+    variables = {
+        "data": {"comment_text": comment, "media_id": media_id},
+        "root_connections": [
+            f"client:POLARIS_{media_id}:__PolarisPostComments__comments_connection_co"
+        ],
+    }
+    body = urlencode({
+        "av":      tokens.get("ds_user_id") or "0",
+        "__user":  "0",
+        "__a":     "1",
+        "fb_dtsg": tokens.get("fb_dtsg") or "",
+        "lsd":     tokens.get("lsd") or "",
+        "variables": json.dumps(variables),
+        "doc_id":  COMMENT_DOC_ID,
+    })
+    return await page.evaluate("""
+        ({url, body, headers}) => new Promise(resolve => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', url, true);
+            Object.entries(headers).forEach(([k,v]) => xhr.setRequestHeader(k, v));
+            xhr.withCredentials = true;
+            xhr.onload  = () => resolve({status: xhr.status, text: xhr.responseText});
+            xhr.onerror = () => resolve({status: 0, text: '', error: 'XHR error'});
+            xhr.send(body);
+        })
+    """, {
+        "url":  "https://www.instagram.com/api/graphql",
+        "body": body,
+        "headers": {
+            "Content-Type":        "application/x-www-form-urlencoded",
+            "Accept":              "*/*",
+            "X-IG-App-ID":         IG_APP_ID,
+            "X-ASBD-ID":           ASBD_ID,
+            "X-CSRFToken":         tokens.get("csrftoken") or "",
+            "X-FB-LSD":            tokens.get("lsd") or "",
+            "X-FB-Friendly-Name":  "PolarisPostCommentInputRevampedMutation",
+            "Referer":             f"https://www.instagram.com/reel/{media_id}/",
+            "Origin":              "https://www.instagram.com",
+        },
+    })
+
+
+async def _gemini_generate(gem_page, caption: str) -> Optional[str]:
+    """Gemini'ye caption vererek doğal Türkçe yorum ürettirir."""
+    box = None
+    for sel in ["[contenteditable='true'].ql-editor", ".ql-editor", "[contenteditable='true']"]:
+        el = await gem_page.query_selector(sel)
+        if el and await el.is_visible():
+            box = el; break
+    if not box:
+        return None
+
+    prompt = (
+        f'Instagram gönderisi için kısa, doğal ve samimi Türkçe yorum yaz '
+        f'(20-150 karakter, max 1 emoji, sadece yorumu yaz): "{caption[:200]}"'
+    )
+    await box.click()
+    await gem_page.keyboard.press("Control+a")
+    await gem_page.keyboard.press("Delete")
+    await asyncio.sleep(0.3)
+    await gem_page.keyboard.type(prompt, delay=20)
+    await asyncio.sleep(0.5)
+    await gem_page.keyboard.press("Enter")
+
+    for _ in range(15):
+        await asyncio.sleep(2)
+        done = await gem_page.evaluate("""
+            () => {
+                const els = document.querySelectorAll('model-response');
+                if (!els.length) return false;
+                return els[els.length-1].innerText.trim().length > 10;
+            }
+        """)
+        if done:
             break
 
-        if state_mgr.is_processed(post.post_id):
-            print(f"coment: atlanıyor (işlendi): {post.post_id}")
-            continue
-
-        # 4a. Bağlam hazırla
-        context = analyzer.build_context(
-            caption=post.caption,
-            media_type=post.media_type,
-            media_url=post.media_url,
-            permalink=post.permalink,
-        )
-
-        # 4b. Gemini prompt + yanıt
-        prompt = generator.build_prompt(context, min_chars, max_chars)
-        try:
-            raw_reply = await gemini.generate_comment(
-                prompt, timeout_seconds=gemini_timeout
-            )
-        except GeminiSessionError as exc:
-            print(f"coment: Gemini hatası: {exc}")
-            entry = {
-                "at": datetime.now(timezone.utc).isoformat(),
-                "post_id": post.post_id,
-                "step": "gemini",
-                "status": "failed",
-                "reason": str(exc),
-            }
-            state_mgr.append_history(entry)
-            state_mgr.add_to_queue(
-                {
-                    "post_id": post.post_id,
-                    "shortcode": post.shortcode,
-                    "caption": post.caption,
-                    "step": "gemini",
-                }
-            )
-            continue
-
-        if not raw_reply:
-            print(f"coment: Gemini boş yanıt verdi (post {post.post_id})")
-            continue
-
-        # 4c. Yorum üret ve doğrula
-        comment = generator.generate(raw_reply, min_chars, max_chars)
-        ok, reason = validator.validate(comment, prev_comments)
-        if not ok:
-            print(f"coment: yorum reddedildi ({reason}): {comment}")
-            entry = {
-                "at": datetime.now(timezone.utc).isoformat(),
-                "post_id": post.post_id,
-                "step": "validation",
-                "status": "rejected",
-                "reason": reason,
-                "comment": comment,
-            }
-            state_mgr.append_history(entry)
-            continue
-
-        # 4d. Post et
-        ok, reason = await manager.post_comment(
-            post.post_id, post.shortcode, comment
-        )
-        entry = {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "post_id": post.post_id,
-            "shortcode": post.shortcode,
-            "step": "comment_post",
-            "status": "done" if ok else "failed",
-            "reason": reason,
-            "comment": comment,
+    return await gem_page.evaluate("""
+        () => {
+            const els = document.querySelectorAll('model-response');
+            if (!els.length) return null;
+            const last = els[els.length-1];
+            const p = last.querySelector('p');
+            if (p && p.innerText.trim().length > 5) return p.innerText.trim();
+            return last.innerText.trim().split('\\n')[0];
         }
-        state_mgr.append_history(entry)
+    """)
 
-        if ok:
-            prev_comments.append(comment)
-            state_mgr.mark_processed(post.post_id)
-            state_mgr.move_to_done(post.post_id)
-            processed_count += 1
-            print(f"coment: yorum yapıldı (post {post.post_id}): {comment}")
+
+# ════════════════════════════════════════════════════════════
+# State yönetimi (hafif, bağımsız)
+# ════════════════════════════════════════════════════════════
+
+def _load_state() -> dict:
+    path = "database/state.json"
+    if os.path.exists(path):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"processed": [], "runs": []}
+
+
+def _save_state(state: dict) -> None:
+    os.makedirs("database", exist_ok=True)
+    with open("database/state.json", "w") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def _is_processed(state: dict, code: str) -> bool:
+    return code in state.get("processed", [])
+
+
+def _mark_processed(state: dict, code: str) -> None:
+    processed = state.get("processed", [])
+    if code not in processed:
+        processed.append(code)
+    state["processed"] = processed[-500:]
+
+
+def _log_run(state: dict, entry: dict) -> None:
+    runs = state.get("runs", [])
+    runs.append(entry)
+    state["runs"] = runs[-200:]
+
+
+# ════════════════════════════════════════════════════════════
+# Ana akış
+# ════════════════════════════════════════════════════════════
+
+async def run_once() -> int:
+    # Ayarları oku
+    try:
+        with open("config/settings.json") as f:
+            settings = json.load(f)
+    except Exception as e:
+        print(f"coment: settings.json okunamadı: {e}", file=sys.stderr)
+        return 1
+
+    target    = settings.get("monitor", {}).get("target_username", "").strip()
+    publishing = settings.get("execution", {}).get("publishing_enabled", False)
+    max_actions = settings.get("execution", {}).get("max_actions_per_run", 1)
+    mode      = settings.get("execution", {}).get("mode", "dry_run")
+
+    if not target:
+        print("coment: monitor.target_username boş", file=sys.stderr)
+        return 1
+
+    ig_str  = os.environ.get("INSTAGRAM_SESSION_COOKIE", "")
+    gem_str = os.environ.get("GEMINI_SESSION_COOKIE", "")
+
+    if not ig_str:
+        print("coment: INSTAGRAM_SESSION_COOKIE eksik", file=sys.stderr)
+        return 1
+    if not gem_str:
+        print("coment: GEMINI_SESSION_COOKIE eksik", file=sys.stderr)
+        return 1
+
+    print(f"coment başlatılıyor | mod={mode} | hedef=@{target} | yayın={publishing}")
+
+    state = _load_state()
+    actions_done = 0
+
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+
+        # ── Instagram: gönderi bul ──────────────────────────
+        print("\n[Instagram] Gönderi taranıyor...")
+        ig_cookies = _parse_cookies(ig_str)
+        ig_br, ig_ctx, ig_page = await _setup_instagram(pw, ig_cookies)
+
+        if "login" in ig_page.url.lower():
+            print("coment: Instagram cookie geçersiz — login sayfasında", file=sys.stderr)
+            await ig_br.close()
+            return 1
+
+        await ig_page.goto(
+            f"https://www.instagram.com/{target}/",
+            wait_until="networkidle", timeout=30000
+        )
+        await asyncio.sleep(3)
+        print(f"[Instagram] Profil: {await ig_page.title()}")
+
+        item = await _find_latest_post(ig_page)
+        if not item:
+            print("coment: gönderi bulunamadı")
+            await ig_br.close()
+            return 0
+
+        code  = item["code"]
+        ptype = item["type"]
+        link  = f"https://www.instagram.com/{'p' if ptype=='post' else 'reel'}/{code}/"
+        print(f"[Instagram] Son içerik: {ptype} → {link}")
+
+        # Daha önce işlendiyse geç
+        if _is_processed(state, code):
+            print(f"coment: {code} zaten işlendi, atlıyorum")
+            await ig_br.close()
+            return 0
+
+        # Gönderi detayı: media_id, caption, tokens
+        post_data = await _get_post_data(ig_page, item)
+        media_id = post_data["media_id"]
+        caption  = post_data["caption"]
+        tokens   = post_data["tokens"]
+
+        print(f"[Instagram] media_id: {media_id}")
+        print(f"[Instagram] Caption : {caption[:100]}")
+        print(f"[Instagram] Tokenlar: fb_dtsg={'OK' if tokens.get('fb_dtsg') else 'YOK'}, "
+              f"lsd={'OK' if tokens.get('lsd') else 'YOK'}")
+
+        # media_id yoksa shortcode kullan
+        if not media_id:
+            media_id = code
+
+        # ── Gemini: yorum üret ─────────────────────────────
+        print("\n[Gemini] Yorum üretiliyor...")
+        gem_br = await pw.chromium.launch(headless=True)
+        gem_ctx = await gem_br.new_context(user_agent=GEMINI_UA, locale="tr-TR")
+        await gem_ctx.add_cookies(_parse_cookies(gem_str))
+        gem_page = await gem_br.new_page()
+        await gem_page.goto("https://gemini.google.com/", wait_until="networkidle", timeout=30000)
+        await asyncio.sleep(3)
+
+        yorum = await _gemini_generate(gem_page, caption or "Yeni içerik paylaştı")
+        await gem_br.close()
+
+        if not yorum or len(yorum) < 10:
+            print("coment: Gemini boş yorum döndürdü")
+            _log_run(state, {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "code": code, "step": "gemini", "status": "failed"
+            })
+            _save_state(state)
+            return 1
+
+        print(f"[Gemini] Yorum: {yorum}")
+
+        # ── Yorum at ───────────────────────────────────────
+        if publishing and actions_done < max_actions:
+            print("\n[Instagram] Yorum gönderiliyor...")
+            result = await _post_comment_graphql(ig_page, media_id, yorum, tokens)
+            status = result.get("status", 0)
+
+            if status == 200:
+                print(f"[Instagram] ✅ Yorum atıldı! (HTTP 200)")
+                _mark_processed(state, code)
+                _log_run(state, {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "code": code, "link": link,
+                    "comment": yorum, "status": "done"
+                })
+                actions_done += 1
+            elif status == 429:
+                print("[Instagram] ⚠️  Rate limit (429) — sonraki run'a bırakıldı")
+                _log_run(state, {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "code": code, "step": "post_comment",
+                    "status": "rate_limit"
+                })
+            else:
+                print(f"[Instagram] ❌ Hata HTTP {status}: {result.get('text','')[:200]}")
+                _log_run(state, {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "code": code, "step": "post_comment",
+                    "status": "failed", "http": status
+                })
         else:
-            state_mgr.move_to_failed(
-                {
-                    "post_id": post.post_id,
-                    "shortcode": post.shortcode,
-                    "caption": post.caption,
-                    "step": "comment_post",
-                },
-                reason,
-            )
-            print(f"coment: yorum başarısız (post {post.post_id}): {reason}")
+            print(f"\n[DRY RUN] Yorum atılmadı (publishing_enabled={publishing})")
+            print(f"[DRY RUN] Üretilen yorum: {yorum}")
+            _log_run(state, {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "code": code, "link": link,
+                "comment": yorum, "status": "dry_run"
+            })
 
-    # 5. Self-healing: yeni çerezleri GitHub Secret'ına yaz
-    secret_mgr = SecretManager()
-    if secret_mgr.is_configured():
-        new_ig_cookie = ig_session.session_cookie_value
-        if new_ig_cookie:
-            secret_name = settings.get(
-                "instagram.session_secret_name", "INSTAGRAM_SESSION_COOKIE"
-            )
-            success, msg = await secret_mgr.update_secret(secret_name, new_ig_cookie)
-            print(f"coment: self-heal Instagram secret: {msg}")
-            healed_cookies["instagram"] = new_ig_cookie
+        await ig_br.close()
 
-    # Kapanış
-    await ig_session.close()
-    await gemini.close()
-    await analyzer.close()
-
-    print(f"coment: tamamlandı | işlenen={processed_count}")
+    _save_state(state)
+    print(f"\ncoment: tamamlandı | işlenen={actions_done}")
     return 0
 
 
