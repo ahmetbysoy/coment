@@ -31,7 +31,9 @@ GEMINI_UA = (
 )
 IG_APP_ID = "1217981644879628"
 ASBD_ID   = "359341"
-COMMENT_DOC_ID = "29086430320952860"
+COMMENT_DOC_ID   = "29086430320952860"   # PolarisPostCommentInputRevampedMutation
+PROFILE_DOC_ID   = "40324269663887674"   # PolarisProfilePostsQuery (shortcode + caption)
+POST_DOC_ID      = "29229609313327070"   # PolarisPostRootQuery (tekil gönderi caption)
 
 
 # ════════════════════════════════════════════════════════════
@@ -156,7 +158,18 @@ async def _find_latest_post(page) -> Optional[dict]:
 
 
 async def _get_post_data(page, item: dict) -> dict:
-    """Gönderi/reel sayfasına git; media_id, caption ve tokens döndür."""
+    """Gönderi sayfasına git; media_id, caption (GraphQL) ve tokens döndür.
+
+    Caption öncelik sırası:
+      1. PolarisPostRootQuery GraphQL yanıtı  → data.xdt_api__v1__media__shortcode__web_info.items[0].caption.text
+      2. Sayfadaki script tagları (JSON içi caption.text)
+      3. h1 metni (son çare — metadata değil, ama og:description'dan daha iyi)
+
+    og:description KULLANILMAZ: Instagram bu alana
+    "X likes, Y comments - username, Date" formatında metadata koyar.
+    """
+    from urllib.parse import urlencode as _urlencode
+
     url = "https://www.instagram.com/{}/{}/".format(
         "p" if item["type"] == "post" else "reel", item["code"]
     )
@@ -164,38 +177,120 @@ async def _get_post_data(page, item: dict) -> dict:
     await asyncio.sleep(3)
     await _dismiss_popups(page)
 
-    data = await page.evaluate("""
-        () => {
-            let media_id = null, caption = '';
-            for (const s of document.querySelectorAll('script')) {
-                const t = s.textContent || '';
-                const m1 = t.match(/"media_id":"(\\d+)"/);
-                const m2 = t.match(/"pk":"(\\d{10,})"/);
-                if (m1 && !media_id) media_id = m1[1];
-                else if (m2 && !media_id) media_id = m2[1];
+    tokens = await _get_tokens(page)
+
+    # ── Öncelik 1: PolarisPostRootQuery GraphQL ──────────────
+    caption = None
+    media_id = None
+
+    gql_body = _urlencode({
+        "av":      tokens.get("ds_user_id") or "0",
+        "__user":  "0",
+        "__a":     "1",
+        "fb_dtsg": tokens.get("fb_dtsg") or "",
+        "lsd":     tokens.get("lsd") or "",
+        "variables": json.dumps({
+            "shortcode": item["code"],
+            "__relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider": False,
+            "__relay_internal__pv__PolarisAdDebugToolEnabledrelayprovider": False,
+        }),
+        "doc_id": POST_DOC_ID,
+    })
+
+    gql_result = await page.evaluate("""
+        ({url, body, headers}) => new Promise(resolve => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', url, true);
+            Object.entries(headers).forEach(([k,v]) => xhr.setRequestHeader(k, v));
+            xhr.withCredentials = true;
+            xhr.onload  = () => resolve({status: xhr.status, text: xhr.responseText});
+            xhr.onerror = () => resolve({status: 0, text: ''});
+            xhr.send(body);
+        })
+    """, {
+        "url": "https://www.instagram.com/api/graphql",
+        "body": gql_body,
+        "headers": {
+            "Content-Type":       "application/x-www-form-urlencoded",
+            "Accept":             "*/*",
+            "X-IG-App-ID":        IG_APP_ID,
+            "X-ASBD-ID":          ASBD_ID,
+            "X-CSRFToken":        tokens.get("csrftoken") or "",
+            "X-FB-LSD":           tokens.get("lsd") or "",
+            "X-FB-Friendly-Name": "PolarisPostRootQuery",
+            "Referer":            url,
+            "Origin":             "https://www.instagram.com",
+        },
+    })
+
+    if gql_result.get("status") == 200 and gql_result.get("text"):
+        try:
+            resp_json = json.loads(gql_result["text"])
+            items = (
+                (resp_json.get("data") or {})
+                .get("xdt_api__v1__media__shortcode__web_info", {})
+                .get("items", [])
+            )
+            if items:
+                node     = items[0]
+                media_id = str(node.get("pk") or node.get("id") or "")
+                cap_node = node.get("caption") or {}
+                cap_text = cap_node.get("text", "").strip() if isinstance(cap_node, dict) else ""
+                if cap_text:
+                    caption = cap_text
+        except Exception:
+            pass
+
+    # ── Öncelik 2: script taglarından JSON içi caption ───────
+    if not caption:
+        caption = await page.evaluate("""
+            () => {
+                for (const s of document.querySelectorAll('script')) {
+                    const t = s.textContent || '';
+                    // caption.text pattern
+                    const m = t.match(/"caption"\\s*:\\s*\\{[^}]*"text"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"/);
+                    if (m) {
+                        try { return JSON.parse('"' + m[1] + '"'); } catch(e) { return m[1]; }
+                    }
+                }
+                return null;
             }
-            const og = document.querySelector('meta[property="og:description"]');
-            if (og && og.content) caption = og.content;
-            if (!caption) {
+        """)
+
+    # ── Öncelik 3: media_id script taglarından ───────────────
+    if not media_id:
+        media_id = await page.evaluate("""
+            () => {
+                for (const s of document.querySelectorAll('script')) {
+                    const t = s.textContent || '';
+                    const m = t.match(/"media_id":"(\\d+)"/) || t.match(/"pk":"(\\d{10,})"/);
+                    if (m) return m[1];
+                }
+                return null;
+            }
+        """)
+
+    # ── Öncelik 4 (son çare): h1 metni ───────────────────────
+    if not caption:
+        caption = await page.evaluate("""
+            () => {
                 const h1 = document.querySelector('h1');
-                if (h1) caption = h1.textContent.trim();
-            }
-            if (!caption) {
+                if (h1 && h1.textContent.trim().length > 10) return h1.textContent.trim();
                 for (const el of document.querySelectorAll('div[dir="auto"]')) {
                     const t = el.textContent.trim();
-                    if (t.length > 20 && t.length < 500) { caption = t; break; }
+                    if (t.length > 20 && t.length < 500) return t;
                 }
+                return '';
             }
-            return {media_id, caption};
-        }
-    """)
-    tokens = await _get_tokens(page)
+        """)
+
     return {
-        "media_id": data.get("media_id"),
-        "caption":  data.get("caption", ""),
+        "media_id": media_id or item["code"],
+        "caption":  caption or "",
         "tokens":   tokens,
         "url":      url,
     }
+
 
 
 async def _post_comment_graphql(page, media_id: str, comment: str, tokens: dict) -> dict:
