@@ -2,23 +2,23 @@
   "app": {
     "name": "coment",
     "enabled": true,
-    "environment": "development",
+    "environment": "production",
     "log_level": "INFO",
     "timezone": "Europe/Istanbul"
   },
   "monitor": {
     "target_username": "okadardedik",
     "target_account_id": "",
-    "check_interval_minutes": 30,
+    "check_interval_minutes": 120,
     "initial_sync": "latest_only",
     "max_posts_per_run": 5
   },
   "instagram": {
     "session_secret_name": "INSTAGRAM_SESSION_COOKIE",
-    "session_mode": "cookie",
+    "session_mode": "cookie_json",
     "validate_session_before_run": true
   },
-    "gemini": {
+  "gemini": {
     "session_secret_name": "GEMINI_SESSION_COOKIE",
     "model": "gemini-2.5-flash",
     "language": "tr",
@@ -34,7 +34,7 @@
   "comment": {
     "style": "natural_conversational",
     "min_characters": 20,
-    "max_characters": 180,
+    "max_characters": 150,
     "emoji_policy": "limited",
     "avoid_repeated_comments": true,
     "similarity_threshold": 0.88
@@ -56,7 +56,7 @@
     "queue_file": "database/queue.json"
   },
   "features": {
-    "analyze_images": true,
+    "analyze_images": false,
     "analyze_video": false,
     "generate_comment": true,
     "autonomous_execution": true
