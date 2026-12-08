@@ -162,15 +162,18 @@ async def _find_latest_post(page) -> Optional[dict]:
 async def _get_post_data(page, item: dict) -> dict:
     """Gönderi sayfasına git; media_id, caption ve tokens döndür.
 
-    Caption alma stratejisi (öncelik sırası):
-      1. Script taglarındaki inline JSON — shortcode ile eşleştirerek
-         caption.text alanını bulur. Rate limit yok, her sayfada çalışır.
-      2. h1 metni — son çare.
+    Caption alma stratejisi (HAR analizinden, 2026-12-08):
+      1. PolarisPostRootQuery (doc_id=29229609313327070) — HAR'dan doğrulanan
+         gerçek endpoint. Yanıt: data.xdt_api__v1__media__shortcode__web_info.items[0].caption.text
+      2. Script tagları inline JSON — shortcode yakınlık eşleştirmesi ile.
+         Rate limit yoktur, her sayfada çalışır.
+      3. h1 metni — son çare.
 
     og:description KULLANILMAZ:
-      Instagram bu alana "X likes, Y comments - username, Date" formatında
-      metadata koyar, gönderi metni değil.
+      Instagram bu alana "X likes, Y comments - username, Date" metadata koyar.
     """
+    from urllib.parse import urlencode as _urlencode
+
     url = "https://www.instagram.com/{}/{}/".format(
         "p" if item["type"] == "post" else "reel", item["code"]
     )
@@ -180,54 +183,111 @@ async def _get_post_data(page, item: dict) -> dict:
 
     tokens = await _get_tokens(page)
     shortcode = item["code"]
+    caption  = None
+    media_id = None
 
-    # ── Script taglarından shortcode ile eşleştirerek caption al ──
-    result = await page.evaluate("""
-        (shortcode) => {
-            let found = {caption: null, mediaId: null};
+    # ── Öncelik 1: PolarisPostRootQuery (HAR'dan doğrulanmış) ────────
+    # HAR'daki tam variables yapısı kullanılıyor
+    gql_variables = {
+        "shortcode": shortcode,
+        "__relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider":   False,
+        "__relay_internal__pv__PolarisAdDebugToolEnabledrelayprovider":        False,
+        "__relay_internal__pv__PolarisShortDramaEnabledrelayprovider":         True,
+        "__relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider": False,
+        "__relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider": False,
+        "__relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider": True,
+    }
+    gql_body = _urlencode({
+        "av":      tokens.get("ds_user_id") or "0",
+        "__user":  "0",
+        "__a":     "1",
+        "fb_dtsg": tokens.get("fb_dtsg") or "",
+        "lsd":     tokens.get("lsd") or "",
+        "variables": json.dumps(gql_variables),
+        "doc_id":  "29229609313327070",
+    })
 
-            for (const script of document.querySelectorAll('script')) {
-                const t = script.textContent || '';
-                if (!t.includes(shortcode)) continue;
+    gql_result = await page.evaluate("""
+        ({url, body, headers}) => new Promise(resolve => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', url, true);
+            Object.entries(headers).forEach(([k,v]) => xhr.setRequestHeader(k, v));
+            xhr.withCredentials = true;
+            xhr.onload  = () => resolve({status: xhr.status, text: xhr.responseText});
+            xhr.onerror = () => resolve({status: 0, text: ''});
+            xhr.send(body);
+        })
+    """, {
+        "url": "https://www.instagram.com/api/graphql",
+        "body": gql_body,
+        "headers": {
+            "Content-Type":       "application/x-www-form-urlencoded",
+            "Accept":             "*/*",
+            "X-IG-App-ID":        IG_APP_ID,
+            "X-ASBD-ID":          ASBD_ID,
+            "X-CSRFToken":        tokens.get("csrftoken") or "",
+            "X-FB-LSD":           tokens.get("lsd") or "",
+            "X-FB-Friendly-Name": "PolarisPostRootQuery",
+            "Referer":            url,
+            "Origin":             "https://www.instagram.com",
+        },
+    })
 
-                let searchStart = 0;
-                while (true) {
-                    const pos = t.indexOf(shortcode, searchStart);
-                    if (pos < 0) break;
+    if gql_result.get("status") == 200 and gql_result.get("text"):
+        try:
+            resp_json = json.loads(gql_result["text"])
+            if not resp_json.get("errors"):
+                items = (
+                    (resp_json.get("data") or {})
+                    .get("xdt_api__v1__media__shortcode__web_info", {})
+                    .get("items", [])
+                )
+                if items:
+                    node     = items[0]
+                    media_id = str(node.get("pk") or "")
+                    cap_node = node.get("caption") or {}
+                    cap_text = cap_node.get("text", "").strip() if isinstance(cap_node, dict) else ""
+                    if cap_text:
+                        caption = cap_text
+        except Exception:
+            pass
 
-                    // shortcode etrafındaki 3000 karakterde caption.text ara
-                    const region = t.substring(
-                        Math.max(0, pos - 200),
-                        Math.min(t.length, pos + 3000)
-                    );
-
-                    // caption.text — nested obje içinde
-                    const capM = region.match(
-                        /"caption"\\s*:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*"text"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"/
-                    );
-                    if (capM) {
-                        let text = capM[1];
-                        try { text = JSON.parse('"' + text + '"'); } catch(e) {}
-                        found.caption = text;
+    # ── Öncelik 2: Script tagları — shortcode yakınlık eşleştirmesi ──
+    if caption is None:
+        result = await page.evaluate("""
+            (shortcode) => {
+                for (const script of document.querySelectorAll('script')) {
+                    const t = script.textContent || '';
+                    if (!t.includes(shortcode)) continue;
+                    let searchStart = 0;
+                    while (true) {
+                        const pos = t.indexOf(shortcode, searchStart);
+                        if (pos < 0) break;
+                        const region = t.substring(
+                            Math.max(0, pos - 200),
+                            Math.min(t.length, pos + 3000)
+                        );
+                        const capM = region.match(
+                            /"caption"\\s*:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*"text"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"/
+                        );
+                        if (capM) {
+                            let text = capM[1];
+                            try { text = JSON.parse('"' + text + '"'); } catch(e) {}
+                            const pkM = region.match(/"pk"\\s*:\\s*"?(\\d{10,})"?/);
+                            return {caption: text, mediaId: pkM ? pkM[1] : null};
+                        }
+                        searchStart = pos + 1;
                     }
-
-                    // media_id (pk) — shortcode yakınında
-                    const pkM = region.match(/"pk"\\s*:\\s*"?(\\d{10,})"?/);
-                    if (pkM) found.mediaId = pkM[1];
-
-                    if (found.caption !== null) break;
-                    searchStart = pos + 1;
                 }
-                if (found.caption !== null) break;
+                return null;
             }
-            return found;
-        }
-    """, shortcode)
+        """, shortcode)
+        if result:
+            caption  = result.get("caption")
+            if not media_id:
+                media_id = result.get("mediaId")
 
-    caption  = result.get("caption")  # None = caption yok; "" = boş caption
-    media_id = result.get("mediaId")
-
-    # ── Son çare: h1 ──────────────────────────────────────────────
+    # ── Öncelik 3: h1 / div[dir=auto] ────────────────────────────────
     if caption is None:
         caption = await page.evaluate("""
             () => {
@@ -241,7 +301,7 @@ async def _get_post_data(page, item: dict) -> dict:
             }
         """)
 
-    # ── media_id script taglarından (caption bulunamasa da) ──────
+    # ── media_id script taglarından (caption bulunamasa da) ──────────
     if not media_id:
         media_id = await page.evaluate("""
             () => {
