@@ -1,20 +1,31 @@
-"""Gemini session — Playwright ile web arayüzü üzerinden çerezle istek.
+"""Gemini session — Playwright ile web arayüzü üzerinden çerezle yorum üretimi.
 
-- `GEMINI_SESSION_COOKIE` ortam değişkeninden çerez alınır.
-- Playwright APIRequestContext ile gerçek tarayıcı davranışını simüte eder.
-- Yalnızca gönderi açıklaması ve medya bağlamı Gemini'ye gönderilir.
-- Instagram çerezi veya diğer kimlik bilgileri Gemini'ye asla gönderilmez.
+Kullanım:
+    session = GeminiSession()
+    yorum = await session.generate_comment("Bu gönderi için yorum yaz")
+    await session.close()
+
+Güvenlik:
+    - GEMINI_SESSION_COOKIE ortam değişkeninden alınır
+    - Instagram çerezi veya diğer kimlik bilgileri Gemini'ye asla gönderilmez
+    - Cookie değerleri loglara yazdırılmaz
+
+Not:
+    main.py doğrudan Playwright page kullanır (daha hızlı).
+    Bu modül core/ entegrasyonu için kullanılabilir.
 """
-
 from __future__ import annotations
 
+import asyncio
+import json
+import os
 from typing import Optional
 
-import json
-
-from playwright.async_api import async_playwright, APIRequestContext
-
-from core.security import get_secret, SecretMask
+_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
 
 
 class GeminiSessionError(Exception):
@@ -23,142 +34,127 @@ class GeminiSessionError(Exception):
 
 class GeminiSession:
     def __init__(self, cookie: Optional[str] = None, model: str = "") -> None:
-        self.cookie = cookie or get_secret("GEMINI_SESSION_COOKIE")
+        self.cookie_str = cookie or os.environ.get("GEMINI_SESSION_COOKIE", "")
         self.model = model or "gemini-2.5-flash"
         self._playwright = None
         self._browser = None
         self._context = None
-        self._request: Optional[APIRequestContext] = None
+        self._page = None
         self._initialized = False
+
+    def _parse_cookies(self) -> list:
+        raw = self.cookie_str.strip()
+        if not raw:
+            return []
+        if raw.startswith("["):
+            try:
+                cookies_raw = json.loads(raw)
+                result = []
+                for c in cookies_raw:
+                    ck = {
+                        "name": c["name"], "value": c["value"],
+                        "domain": c["domain"], "path": c.get("path", "/"),
+                        "secure": c.get("secure", False),
+                        "httpOnly": c.get("httpOnly", False),
+                        "sameSite": "None",
+                    }
+                    s = c.get("sameSite")
+                    if s == "lax":    ck["sameSite"] = "Lax"
+                    elif s == "strict": ck["sameSite"] = "Strict"
+                    result.append(ck)
+                return result
+            except Exception:
+                pass
+        # Eski format: tek __Secure-1PSID değeri
+        return [{
+            "name": "__Secure-1PSID", "value": raw,
+            "domain": ".gemini.google.com", "path": "/",
+            "secure": True, "httpOnly": True, "sameSite": "None",
+        }]
 
     async def _ensure_initialized(self) -> None:
         if self._initialized:
             return
+        from playwright.async_api import async_playwright
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(headless=True)
         self._context = await self._browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            ),
-            locale="tr-TR",
+            user_agent=_UA, locale="tr-TR"
         )
-        if self.cookie:
-            await self._context.add_cookies(
-                [
-                    {
-                        "name": "__Secure-1PSID",
-                        "value": self.cookie,
-                        "domain": ".gemini.google.com",
-                        "path": "/",
-                        "secure": True,
-                        "httpOnly": True,
-                        "sameSite": "None",
-                    }
-                ]
-            )
-        self._request = await self._context.request
+        await self._context.add_cookies(self._parse_cookies())
+        self._page = await self._context.new_page()
+        await self._page.goto(
+            "https://gemini.google.com/",
+            wait_until="networkidle",
+            timeout=30000,
+        )
+        await asyncio.sleep(3)
         self._initialized = True
-
-    def _default_headers(self) -> dict:
-        return {
-            "Accept": "*/*",
-            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Referer": "https://gemini.google.com/",
-            "Origin": "https://gemini.google.com",
-            "Content-Type": "application/json+protobuf",
-        }
 
     async def generate_comment(
         self,
         prompt: str,
         timeout_seconds: int = 45,
     ) -> Optional[str]:
-        """Gemini'ye yorum üretimi isteği gönderir, yanıt metnini döndürür."""
-        if not self.cookie:
+        """Gemini'ye prompt gönderir, üretilen metni döndürür."""
+        if not self.cookie_str:
             raise GeminiSessionError("GEMINI_SESSION_COOKIE tanımlı değil")
 
         await self._ensure_initialized()
-        assert self._request is not None
+        assert self._page is not None
 
-        payload = {
-            "model": self.model,
-            "prompt": prompt,
-            "temperature": 0.7,
-            "max_output_tokens": 256,
-        }
+        # Input bul
+        box = None
+        for sel in ["[contenteditable='true'].ql-editor", ".ql-editor", "[contenteditable='true']"]:
+            el = await self._page.query_selector(sel)
+            if el and await el.is_visible():
+                box = el; break
 
-        endpoints = [
-            "https://gemini.google.com/_/GeminiChatUi/data/assistant.latest",
-            "https://gemini.google.com/app/generate",
-        ]
+        if not box:
+            raise GeminiSessionError("Gemini input kutusu bulunamadı")
 
-        last_error = ""
-        for endpoint in endpoints:
-            try:
-                headers = dict(self._default_headers())
+        await box.click()
+        await self._page.keyboard.press("Control+a")
+        await self._page.keyboard.press("Delete")
+        await asyncio.sleep(0.3)
+        await self._page.keyboard.type(prompt, delay=20)
+        await asyncio.sleep(0.5)
+        await self._page.keyboard.press("Enter")
 
-                resp = await self._request.post(
-                    endpoint,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers=headers,
-                    timeout=timeout_seconds * 1000,  # Playwright ms cinsinden
-                )
+        # Cevap bekle
+        deadline = timeout_seconds // 2
+        for _ in range(deadline):
+            await asyncio.sleep(2)
+            done = await self._page.evaluate("""
+                () => {
+                    const els = document.querySelectorAll('model-response');
+                    if (!els.length) return false;
+                    return els[els.length-1].innerText.trim().length > 10;
+                }
+            """)
+            if done:
+                break
 
-                if resp.status == 200:
-                    text = await resp.text()
-                    result = self._parse_gemini_response(text)
-                    if result:
-                        return result
-                elif resp.status in (401, 403):
-                    raise GeminiSessionError("Gemini oturumu geçersiz (401/403)")
-                else:
-                    last_error = f"Gemini yanıtı: {resp.status}"
-            except GeminiSessionError:
-                raise
-            except Exception as exc:  # pragma: no cover - ağ hatası
-                last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        result = await self._page.evaluate("""
+            () => {
+                const els = document.querySelectorAll('model-response');
+                if (!els.length) return null;
+                const last = els[els.length-1];
+                const p = last.querySelector('p');
+                if (p && p.innerText.trim().length > 5) return p.innerText.trim();
+                return last.innerText.trim().split('\\n')[0];
+            }
+        """)
 
-        raise GeminiSessionError(last_error or "Gemini'den yanıt alınamadı")
-
-    @staticmethod
-    def _parse_gemini_response(text: str) -> Optional[str]:
-        """Gemini web yanıtından sadece yorum metnini çıkarır."""
-        if not text:
-            return None
-        try:
-            data = json.loads(text)
-            if isinstance(data, str):
-                return data.strip()
-            if isinstance(data, dict):
-                for key in ("candidates", "content", "text", "response"):
-                    if key in data:
-                        val = data[key]
-                        if isinstance(val, str) and val.strip():
-                            return val.strip()
-        except Exception:
-            pass
-        for line in text.splitlines():
-            line = line.strip()
-            if line and len(line) > 5:
-                return line[:500]
-        return None
+        if not result:
+            raise GeminiSessionError("Gemini'den yanıt alınamadı")
+        return result
 
     async def close(self) -> None:
-        if self._context:
-            try:
-                await self._context.close()
-            except Exception:
-                pass
-        if self._browser:
-            try:
-                await self._browser.close()
-            except Exception:
-                pass
-        if self._playwright:
-            try:
-                await self._playwright.stop()
-            except Exception:
-                pass
+        for obj in [self._page, self._context, self._browser, self._playwright]:
+            if obj:
+                try:
+                    await obj.close()
+                except Exception:
+                    pass
         self._initialized = False
