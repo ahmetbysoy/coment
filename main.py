@@ -177,8 +177,9 @@ async def _get_post_data(page, item: dict) -> dict:
     url = "https://www.instagram.com/{}/{}/".format(
         "p" if item["type"] == "post" else "reel", item["code"]
     )
-    await page.goto(url, wait_until="networkidle", timeout=30000)
-    await asyncio.sleep(3)
+    # domcontentloaded: feed icerik yuklenmeden once script tag verisi hazir
+    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(4)  # JS render icin bekle
     await _dismiss_popups(page)
 
     tokens = await _get_tokens(page)
@@ -598,8 +599,7 @@ async def run_once() -> int:
         tokens   = post_data["tokens"]
 
         print(f"[Instagram] media_id: {media_id}")
-        cap_source = "graphql" if caption and gql_result.get("status")==200 and not (json.loads(gql_result.get("text","{}") or "{}").get("errors")) else "script-tag" if caption else "empty"
-        print(f"[Instagram] Caption [{cap_source}]: {repr(caption[:150]) if caption else '(boş — gönderi caption içermiyor)'}")
+        print(f"[Instagram] Caption : {repr(caption)[:150]}")
         print(f"[Instagram] Tokenlar: fb_dtsg={'OK' if tokens.get('fb_dtsg') else 'YOK'}, "
               f"lsd={'OK' if tokens.get('lsd') else 'YOK'}")
 
@@ -620,7 +620,12 @@ async def run_once() -> int:
         await gem_br.close()
 
         if not yorum or len(yorum) < 10:
-            print("coment: Gemini boş yorum döndürdü")
+            # Caption boş olsa bile genel bir prompt ile yeniden dene
+            print("coment: Gemini ilk denemede boş — genel prompt ile yeniden deneniyor...")
+            yorum = await _gemini_generate(gem_page, "Yeni bir video paylaşıldı, güzel bir yorum yaz.")
+        
+        if not yorum or len(yorum) < 10:
+            print("coment: Gemini ikinci denemede de boş yanıt — atlanıyor")
             _log_run(state, {
                 "at": datetime.now(timezone.utc).isoformat(),
                 "code": code, "step": "gemini", "status": "failed"
