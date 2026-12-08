@@ -1,115 +1,124 @@
 # coment
 
-GitHub Actions üzerinde çalışan, Instagram oturumunu GitHub Secrets üzerinden alan ve Gemini ile yeni gönderilere uygun Türkçe yorum hazırlayan otomasyon projesi.
+GitHub Actions üzerinde çalışan Instagram yorum otomasyonu.
+Belirlenen hesabın yeni gönderilerini izler, Gemini ile Türkçe yorum üretir ve otomatik olarak atar.
 
-**İlk prototip:** tek izlenen Instagram hesabı + tek yorum hesabı. **Nihai hedef:** yapılandırılabilir, tam otonom çalışma. Instagram erişim yaklaşımı bu projenin gereksinimi doğrultusunda API token'ı değil, kullanıcının GitHub Secrets içine kendisinin eklediği oturum çerezidir.
+## Nasıl çalışır
 
-## Çalışma akışı
-
-1. GitHub Actions zamanlanmış veya manuel olarak çalışır.
-2. İzlenecek hedef hesabın yeni gönderileri kontrol edilir.
-3. Daha önce işlenmemiş gönderinin açıklaması ve erişilebilir medya içeriği alınır.
-4. Yalnızca gönderi içeriği Gemini'ye gönderilir. Instagram oturum çerezi Gemini'ye hiçbir koşulda gönderilmez.
-5. Gemini, yapılandırılmış yönergeye göre gönderiyle alakalı, doğal Türkçe yorum üretir.
-6. Yorum; uzunluk, tekrar, içerikle alaka ve güvenlik kontrollerinden geçer.
-7. Nihai çalışma modunda, kullanıcı tarafından etkinleştirilen otomatik işlem ayarı doğrultusunda yorum hesabının oturumu üzerinden işlem denenir.
-8. Sonuç, gönderi kimliği ve zaman damgası geçmişe kaydedilir. Aynı gönderi tekrar işlenmez.
-
-Instagram'ın web arayüzü/oturum davranışı değişebilir ve oturum çerezleri sona erebilir. Entegrasyon gerçek hesapta doğrulanmadan başarılı veya kararlı kabul edilmez. Platformun kullanım şartları, hesap güvenliği ve geçerli hız sınırları gözetilir; erişim engellerini aşma veya gizleme mekanizması geliştirilmez.
-
-## Nihai hedefler
-
-- Tamamı GitHub Actions üzerinde çalışan zamanlanmış otomasyon.
-- İlk sürümde tek hesap, daha sonra çoklu hesap desteğine genişleyebilen tasarım.
-- Instagram oturum çerezinin GitHub Actions Secrets üzerinden alınması.
-- Gemini ile görsel/açıklama bağlamı analizi ve yorum üretimi.
-- JSON üzerinden hedef hesap, yorum hesabı, kontrol aralığı, üslup, yorum uzunluğu ve çalışma modu ayarları.
-- Yeni gönderi tespiti, tekrar koruması, kuyruk, geçmiş ve hata raporları.
-- Başarısız oturum, sona ermiş çerez, geçici ağ hatası ve platform yanıtlarının ayrıştırılması.
-- Gizli değerleri loglamayan güvenli çalışma.
-
-## GitHub Secrets
-
-Repository → Settings → Secrets and variables → Actions bölümünde:
-
-| Secret | Açıklama |
-|---|---|
-| `INSTAGRAM_SESSION_COOKIE` | Instagram oturum çerezi |
-| `GEMINI_SESSION_COOKIE` | Gemini web oturum çerezi |
-
-Proje API anahtarı veya API token'ı kullanmayacak; iki servis için de kullanıcı tarafından GitHub Secrets'a eklenen oturum çerezleri hedeflenmektedir. Web oturum çerezleri hassas kimlik bilgileridir. Bunların web arayüzü üzerinden otomatik kullanımının teknik olarak mümkün ve hizmet şartlarına uygun olduğu varsayılmaz; entegrasyon geliştirilmeden önce doğrulanmalıdır. Çerezler birbirinden ayrı tutulur ve asla diğer servise gönderilmez.
-
-Çerez değerini kaynak koda, JSON ayarlarına, commit'e, issue'ya veya loglara yazmayın. Değeri Gemini'ye göndermeyin. Workflow loglarında HTTP başlıkları, cookie değerleri veya tam istek nesneleri yazdırılmamalıdır. Çerez sızarsa GitHub Secret'ı güncelleyin ve Instagram oturumunu güvenlik ayarlarından sonlandırıp yenileyin.
-
-GitHub Actions makineleri geçicidir. Oturum çerezinin kalıcı depolamaya yazılması gerekmez; her çalışmada Secret'tan belleğe alınmalı ve işlem sonunda bellek kapsamından çıkarılmalıdır. Çerez süresi dolarsa otomasyon güvenli biçimde durmalı ve hata raporu vermelidir.
-
-## Yapılandırma
-
-Örnek dosya: `config/settings.example.json`. Gerçek ayarlar `config/settings.json` içinde tutulabilir; bu dosya .gitignore kapsamındadır. Hiçbir gizli değer JSON'a yazılmaz.
-
-## Depo yapısı
-
-```text
-coment/
-├── .github/workflows/monitor.yml
-├── config/settings.example.json
-├── core/
-│   ├── instagram_session.py
-│   ├── instagram_monitor.py
-│   ├── gemini_session.py
-│   ├── content_analyzer.py
-│   ├── comment_generator.py
-│   ├── comment_validator.py
-│   └── comment_manager.py
-├── database/
-│   ├── state.json
-│   ├── history.json
-│   └── queue.json
-├── docs/TODO_MASTER_PROMPT.md
-├── tests/
-├── main.py
-├── requirements.txt
-└── README.md
 ```
-
-## Yol haritası
-
-| Aşama | Kapsam |
-|---|---|
-| 0 | Python iskeleti, JSON ayarları, secret güvenliği |
-| 1 | GitHub Actions zamanlama, manuel tetikleme, cache ve log |
-| 2 | Instagram oturum çereziyle oturum kontrolü ve erişim adaptörü |
-| 3 | Hedef hesapta yeni gönderi tespiti ve durum saklama |
-| 4 | Gemini bağlantısı ve medya/açıklama analizi |
-| 5 | Yorum üretimi, doğrulama ve tekrar kontrolü |
-| 6 | Otomatik işlem kuyruğu, sonuç takibi ve hata yönetimi |
-| 7 | Tek hesap uçtan uca test ve güvenilirlik |
-| 8 | Çoklu hesap desteği |
-| 9 | İzleme, raporlama ve canlıya hazırlık |
-
-Ayrıntılı görevler: [docs/TODO_MASTER_PROMPT.md](docs/TODO_MASTER_PROMPT.md).
+GitHub Actions (cron: her 2 saat)
+  │
+  ├─ Instagram cookie ile giriş (Playwright)
+  ├─ Hedef hesabın son gönderisi/reeli tespit edilir
+  ├─ Gönderi caption'ı Gemini'ye gönderilir
+  ├─ Doğal Türkçe yorum üretilir
+  ├─ GraphQL mutation ile yorum atılır
+  └─ state.json güncellenir (aynı gönderi tekrar işlenmez)
+```
 
 ## Kurulum
 
+### 1. Repoyu fork et veya clone et
+
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp config/settings.example.json config/settings.json
+git clone https://github.com/ahmetbysoy/coment
+cd coment
+pip install playwright
+python -m playwright install chromium
 ```
 
-Gerçek Secret değerlerini yerel dosyalara veya repoya eklemeyin. GitHub Actions Secrets kullanın.
+### 2. GitHub Secrets ekle
 
-## Geliştirme ilkeleri
+Repo → Settings → Secrets → Actions → New repository secret
 
-- Önce mevcut dosyaları oku, sonra değiştir.
-- Gerçek hesapla doğrulanmamış entegrasyonu çalışıyor olarak sunma.
-- Çerez, oturum çerezi veya kişisel veriyi loglama.
-- Hata ve oturum süresi dolma durumunda körlemesine tekrar deneme yapma.
-- Aynı gönderiyi/yorumu iki kez işleme.
-- Her aşamada testleri çalıştır ve gerçek sonuçları raporla.
-- Kullanıcının istediği nihai hedef tam otonom çalışmadır; test aşamaları tamamlandıkça manuel onay bağımlılığı kaldırılabilir. Platform ve hesap güvenliği kısıtları her zaman geçerlidir.
+| Secret | Değer |
+|--------|-------|
+| `INSTAGRAM_SESSION_COOKIE` | instagram.com çerezleri (Cookie Editor → JSON export) |
+| `GEMINI_SESSION_COOKIE` | gemini.google.com çerezleri (Cookie Editor → JSON export) |
+| `GH_TOKEN` | GitHub PAT (repo + workflow scope) |
 
-## Lisans
+### 3. Hedef hesabı ayarla
 
-Lisans henüz belirlenmedi.
+`config/settings.json` dosyasında:
+
+```json
+{
+  "monitor": {
+    "target_username": "hedef_instagram_kullanici_adi"
+  },
+  "execution": {
+    "publishing_enabled": true
+  }
+}
+```
+
+### 4. Çalıştır
+
+Actions sekmesi → `coment-monitor` → Run workflow
+
+## Yapılandırma
+
+`config/settings.json` ana ayar dosyasıdır. `config/settings.example.json` şablon olarak kullanılabilir.
+
+Önemli ayarlar:
+
+| Alan | Açıklama | Varsayılan |
+|------|----------|------------|
+| `monitor.target_username` | İzlenecek hesap | — |
+| `execution.publishing_enabled` | `true` = gerçek yorum at, `false` = dry_run | `true` |
+| `execution.max_actions_per_run` | Her çalışmada max yorum sayısı | `1` |
+| `limits.max_daily_actions` | Günlük max yorum | `5` |
+| `comment.min_characters` | Min yorum uzunluğu | `20` |
+| `comment.max_characters` | Max yorum uzunluğu | `180` |
+
+## Teknik detaylar
+
+### Cookie yükleme
+
+Instagram standart `addCookies` yöntemini reddeder. Kanıtlanan sıra:
+
+1. `instagram.com`'a git (cookie olmadan)
+2. `addCookies` ile çerezleri yükle
+3. Sayfayı yenile → oturum aktif
+
+### Yorum endpoint'i
+
+HAR analizi ile tespit edildi (2026-12-08):
+
+```
+POST https://www.instagram.com/api/graphql
+x-ig-app-id: 1217981644879628
+x-fb-friendly-name: PolarisPostCommentInputRevampedMutation
+doc_id: 29086430320952860
+```
+
+`fb_dtsg` ve `lsd` tokenları her oturumda sayfadan dinamik çekilir.
+
+### State yönetimi
+
+`database/state.json` işlenen gönderi ID'lerini tutar.
+Aynı gönderi bir sonraki çalışmada tekrar işlenmez.
+Dosya her run sonunda repoya commit edilir.
+
+## Workflow çizelgesi
+
+```
+.github/workflows/
+  monitor.yml       — Ana workflow (cron + manuel)
+  gemini-test.yml   — Geliştirme/test workflow'u
+```
+
+## Güvenlik notları
+
+- Ham çerez değerleri asla loglara yazdırılmaz (GitHub Actions `***` ile maskeler)
+- Instagram çerezi Gemini'ye gönderilmez
+- Yorum sayısı günlük limitlerle kısıtlıdır
+- Cookie'ler yaklaşık 2 ayda bir yenilenmelidir
+
+## Çerez yenileme
+
+Çerezler geçersiz olduğunda:
+
+1. Tarayıcıda ilgili siteye giriş yap
+2. Cookie Editor eklentisi ile JSON formatında export et
+3. GitHub Secret'ını güncelle
