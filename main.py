@@ -598,7 +598,8 @@ async def run_once() -> int:
         tokens   = post_data["tokens"]
 
         print(f"[Instagram] media_id: {media_id}")
-        print(f"[Instagram] Caption : {caption[:100]}")
+        cap_source = "graphql" if caption and gql_result.get("status")==200 and not (json.loads(gql_result.get("text","{}") or "{}").get("errors")) else "script-tag" if caption else "empty"
+        print(f"[Instagram] Caption [{cap_source}]: {repr(caption[:150]) if caption else '(boş — gönderi caption içermiyor)'}")
         print(f"[Instagram] Tokenlar: fb_dtsg={'OK' if tokens.get('fb_dtsg') else 'YOK'}, "
               f"lsd={'OK' if tokens.get('lsd') else 'YOK'}")
 
