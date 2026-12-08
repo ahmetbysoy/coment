@@ -10,8 +10,8 @@ def to_pw(raw):
     result = []
     for c in raw:
         ck = {"name": c["name"], "value": c["value"], "domain": c["domain"],
-              "path": c.get("path","/"), "secure": c.get("secure",False),
-              "httpOnly": c.get("httpOnly",False), "sameSite": "None"}
+              "path": c.get("path", "/"), "secure": c.get("secure", False),
+              "httpOnly": c.get("httpOnly", False), "sameSite": "None"}
         s = c.get("sameSite")
         if s == "lax": ck["sameSite"] = "Lax"
         elif s == "strict": ck["sameSite"] = "Strict"
@@ -19,79 +19,92 @@ def to_pw(raw):
     return result
 
 
-async def load_instagram(pw, cookies):
-    """Instagram context'i doğru sırayla kurar: önce blank, cookie ekle, sonra git."""
-    browser = await pw.chromium.launch(headless=True)
-    ctx = await browser.new_context(
-        user_agent=IG_UA, locale="tr-TR",
-        viewport={"width": 390, "height": 844},
-        # Önceden bilinen origin ile cookie domain sorununu aş
-        base_url="https://www.instagram.com"
-    )
+async def dismiss_popups(page):
+    """Çıkan popup ve diyalogları kapat."""
+    # "Şimdi değil" veya "Not Now" / "Şimdi değil" butonları
+    for selector in [
+        "button:has-text('Şimdi değil')",
+        "button:has-text('Not Now')",
+        "button:has-text('Şimdi Değil')",
+        "[aria-label='Kapat']",
+        "[aria-label='Close']",
+        "div[role='dialog'] button:last-child",
+    ]:
+        try:
+            btn = await page.query_selector(selector)
+            if btn and await btn.is_visible():
+                await btn.click()
+                print(f"Popup kapatıldı: {selector}")
+                await asyncio.sleep(1)
+        except Exception:
+            pass
 
-    # Önce boş bir about:blank sayfası aç
-    page = await ctx.new_page()
-    await page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=30000)
+
+async def find_post_shortcode(page):
+    """Profil sayfasından /p/ veya /reel/ shortcode'unu bulur."""
+    # Önce popup kapat
+    await dismiss_popups(page)
     await asyncio.sleep(1)
 
-    # Şimdi cookie'leri ekle (domain artık doğru context'te)
-    await ctx.add_cookies(cookies)
+    # Scroll ile lazy-load tetikle
+    for _ in range(8):
+        await page.evaluate("window.scrollBy(0, 400)")
+        await asyncio.sleep(0.8)
 
-    # localStorage/sessionStorage temizle (eski session kalıntısı olabilir)
-    await page.evaluate("() => { try { localStorage.clear(); } catch(e) {} }")
-
-    # Tekrar yükle - bu sefer cookie'lerle
-    await page.reload(wait_until="networkidle", timeout=30000)
-    await asyncio.sleep(3)
-
-    return browser, ctx, page
-
-
-async def find_shortcode_from_page(page):
-    """Sayfadan shortcode'ları çeker — scroll ile lazy load tetikler."""
-    # Scroll ile post'ları yükle
-    for _ in range(6):
-        await page.evaluate("window.scrollBy(0, 600)")
-        await asyncio.sleep(1)
-
-    # DOM'dan /p/ linkleri
-    links = await page.evaluate("""
+    # DOM'dan link tara - /p/ ve /reel/ her ikisini de kontrol et
+    result = await page.evaluate("""
         () => {
             const seen = new Set(), posts = [];
+            // /p/ linkleri
             document.querySelectorAll('a[href*="/p/"]').forEach(a => {
                 const m = a.href.match(/\\/p\\/([A-Za-z0-9_-]{10,})\\//);
-                if (m && !seen.has(m[1])) { seen.add(m[1]); posts.push(m[1]); }
+                if (m && !seen.has(m[1])) { seen.add(m[1]); posts.push({type:'post', code: m[1]}); }
+            });
+            // /reel/ linkleri
+            document.querySelectorAll('a[href*="/reel/"]').forEach(a => {
+                const m = a.href.match(/\\/reel\\/([A-Za-z0-9_-]{8,})\\//);
+                if (m && !seen.has(m[1])) { seen.add(m[1]); posts.push({type:'reel', code: m[1]}); }
             });
             return posts;
         }
     """)
 
-    if links:
-        return links[0]
+    if result:
+        print(f"Bulunan içerikler: {[(r['type'], r['code']) for r in result[:5]]}")
+        return result[0]  # {type, code}
 
-    # Sayfa HTML kaynağından regex
+    # Sayfa HTML'inden regex
     html = await page.content()
-    matches = re.findall(r'href="/p/([A-Za-z0-9_-]{10,})/', html)
-    if matches:
-        return matches[0]
-
-    # script taglarından JSON içinde shortcode
-    sc_match = re.findall(r'"shortcode":"([A-Za-z0-9_-]{10,})"', html)
-    if sc_match:
-        return sc_match[0]
+    for pattern, ptype in [(r'href="/p/([A-Za-z0-9_-]{10,})/', 'post'),
+                           (r'href="/reel/([A-Za-z0-9_-]{8,})/', 'reel')]:
+        matches = re.findall(pattern, html)
+        if matches:
+            print(f"HTML'den bulundu ({ptype}): {matches[0]}")
+            return {"type": ptype, "code": matches[0]}
 
     return None
 
 
-async def get_caption(page, shortcode):
-    await page.goto(f"https://www.instagram.com/p/{shortcode}/",
-                   wait_until="domcontentloaded", timeout=30000)
+async def get_caption(page, item):
+    """Gönderi/reel sayfasından caption çeker."""
+    ptype = item["type"]
+    code = item["code"]
+    url = f"https://www.instagram.com/p/{code}/" if ptype == "post" else f"https://www.instagram.com/reel/{code}/"
+
+    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
     await asyncio.sleep(3)
+    await dismiss_popups(page)
+
     return await page.evaluate("""
         () => {
+            // og:description — en güvenilir
             const og = document.querySelector('meta[property="og:description"]');
             if (og && og.content && og.content.length > 5) return og.content;
-            for (const el of document.querySelectorAll('h1, article span, div[dir="auto"]')) {
+            // h1
+            const h1 = document.querySelector('h1');
+            if (h1 && h1.textContent.trim().length > 5) return h1.textContent.trim();
+            // div[dir=auto] içindeki metin blokları
+            for (const el of document.querySelectorAll('div[dir="auto"], span[dir="auto"]')) {
                 const t = el.textContent.trim();
                 if (t.length > 20 && t.length < 500) return t;
             }
@@ -141,58 +154,51 @@ async def gemini_yorum(gem_page, caption):
 
 async def main():
     from playwright.async_api import async_playwright
-    ig_str = os.environ.get("INSTAGRAM_SESSION_COOKIE","")
-    gem_str = os.environ.get("GEMINI_SESSION_COOKIE","")
+    ig_str = os.environ.get("INSTAGRAM_SESSION_COOKIE", "")
+    gem_str = os.environ.get("GEMINI_SESSION_COOKIE", "")
     if not ig_str or not gem_str:
         print("HATA: Cookie eksik"); exit(1)
 
     async with async_playwright() as pw:
         # ── ADIM 1: Instagram ──
         print("=" * 55)
-        print(f"ADIM 1: @{TARGET} son gönderi")
+        print(f"ADIM 1: @{TARGET} son içerik")
         print("=" * 55)
 
-        ig_cookies = to_pw(json.loads(ig_str))
-        ig_br, ig_ctx, ig_page = await load_instagram(pw, ig_cookies)
+        ig_br = await pw.chromium.launch(headless=True)
+        ig_ctx = await ig_br.new_context(
+            user_agent=IG_UA, locale="tr-TR",
+            viewport={"width": 390, "height": 844}
+        )
+        await ig_ctx.add_cookies(to_pw(json.loads(ig_str)))
+        ig_page = await ig_br.new_page()
 
-        url = ig_page.url
-        title = await ig_page.title()
-        print(f"Ana sayfa URL  : {url}")
-        print(f"Ana sayfa title: {title}")
-
-        # Login sayfasına düştük mü?
-        if "login" in url.lower() or "Login" in title:
-            print("UYARI: Cookie yüklenmedi, login sayfasında. Alternatif deneniyor...")
-            # document.cookie ile manuel set et
-            sessionid = next((c["value"] for c in json.loads(ig_str) if c["name"] == "sessionid"), "")
-            csrftoken = next((c["value"] for c in json.loads(ig_str) if c["name"] == "csrftoken"), "")
-            await ig_page.evaluate(f"""
-                () => {{
-                    document.cookie = 'sessionid={sessionid}; domain=.instagram.com; path=/; secure; samesite=None';
-                    document.cookie = 'csrftoken={csrftoken}; domain=.instagram.com; path=/; secure';
-                }}
-            """)
-            await ig_page.reload(wait_until="networkidle", timeout=30000)
-            await asyncio.sleep(3)
-            url = ig_page.url
-            print(f"Reload sonrası URL: {url}")
+        # Ana sayfaya git
+        await ig_page.goto("https://www.instagram.com/", wait_until="networkidle", timeout=30000)
+        await asyncio.sleep(2)
+        await dismiss_popups(ig_page)
 
         # Profil sayfasına git
-        print(f"\n@{TARGET} profiline gidiliyor...")
+        print(f"@{TARGET} profiline gidiliyor...")
         await ig_page.goto(f"https://www.instagram.com/{TARGET}/",
                            wait_until="networkidle", timeout=30000)
         await asyncio.sleep(3)
-        print(f"Profil URL: {ig_page.url}")
-        print(f"Title: {await ig_page.title()}")
+        await dismiss_popups(ig_page)
 
-        shortcode = await find_shortcode_from_page(ig_page)
-        if not shortcode:
-            print("HATA: Shortcode bulunamadı"); exit(1)
+        print(f"URL   : {ig_page.url}")
+        print(f"Title : {await ig_page.title()}")
 
-        print(f"Shortcode: {shortcode}")
-        print(f"Link: https://www.instagram.com/p/{shortcode}/")
+        item = await find_post_shortcode(ig_page)
+        if not item:
+            print("HATA: İçerik bulunamadı"); exit(1)
 
-        caption = await get_caption(ig_page, shortcode)
+        code = item["code"]
+        ptype = item["type"]
+        link = f"https://www.instagram.com/p/{code}/" if ptype == "post" else f"https://www.instagram.com/reel/{code}/"
+        print(f"İçerik tipi: {ptype}")
+        print(f"Link: {link}")
+
+        caption = await get_caption(ig_page, item)
         print(f"Caption: {(caption or '(boş)')[:150]}")
         await ig_br.close()
 
@@ -208,16 +214,17 @@ async def main():
         await gem_page.goto("https://gemini.google.com/", wait_until="networkidle", timeout=30000)
         await asyncio.sleep(3)
 
-        yorum = await gemini_yorum(gem_page, caption or "Yeni gönderi paylaştı")
+        yorum = await gemini_yorum(gem_page, caption or "Yeni içerik paylaştı")
         await gem_br.close()
 
         print("\n" + "=" * 55)
         print("SONUÇ:")
         print(f"  Hedef   : @{TARGET}")
-        print(f"  Link    : https://www.instagram.com/p/{shortcode}/")
+        print(f"  Tip     : {ptype}")
+        print(f"  Link    : {link}")
         print(f"  Caption : {(caption or '')[:100]}")
         print(f"  YORUM   : {yorum or 'üretilemedi'}")
-        print(f"  DRY RUN : Yorum atılmadı")
+        print(f"  DRY RUN : Yorum henüz atılmadı")
         print("=" * 55)
 
 asyncio.run(main())
