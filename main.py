@@ -69,10 +69,10 @@ async def _setup_instagram(pw, cookies: list):
     )
     page = await ctx.new_page()
     await page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=20000)
-    await asyncio.sleep(1)
+    await asyncio.sleep(2)
     await ctx.add_cookies(cookies)
     await page.reload(wait_until="networkidle", timeout=30000)
-    await asyncio.sleep(3)
+    await asyncio.sleep(4)
     return browser, ctx, page
 
 
@@ -177,9 +177,8 @@ async def _get_post_data(page, item: dict) -> dict:
     url = "https://www.instagram.com/{}/{}/".format(
         "p" if item["type"] == "post" else "reel", item["code"]
     )
-    # domcontentloaded: feed icerik yuklenmeden once script tag verisi hazir
-    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    await asyncio.sleep(4)  # JS render icin bekle
+    await page.goto(url, wait_until="networkidle", timeout=30000)
+    await asyncio.sleep(3)
     await _dismiss_popups(page)
 
     tokens = await _get_tokens(page)
