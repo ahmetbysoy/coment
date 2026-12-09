@@ -2,7 +2,7 @@ name: coment-monitor
 
 on:
   schedule:
-    - cron: '0 */2 * * *'   # her 2 saatte bir
+    - cron: '*/15 * * * *'  # her 15 dakikada bir
   workflow_dispatch:
 
 concurrency:
